@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# collector exports and resumable state (large, regenerable, personal)
+*.partial.jsonl
+futbin-ratings-*.json
+futbin-club-*.json
+futbin-custom-*.json
+
+# optimizer output
+best-squad.json
+custom-best-squad.json
+custom-basic-best-squad.json
+*-best-squad.json
+
+# scratch files worth keeping out of history
+*.tmp
+*.log
+
+# editors / OS
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini

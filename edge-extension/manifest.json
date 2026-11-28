@@ -1,0 +1,27 @@
+{
+  "manifest_version": 3,
+  "name": "FUTBIN Rating Collector",
+  "version": "0.1.0",
+  "description": "Collect FUTBIN rating matrices from a verified FUTBIN browser session.",
+  "permissions": ["activeTab"],
+  "action": {
+    "default_title": "Open FUTBIN Rating Collector"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://www.futbin.com/27/players*"],
+      "js": ["core.js", "content.js", "custom.js"]
+    },
+    {
+      "matches": ["https://www.futbin.com/27/my-club/club-players*"],
+      "js": ["core.js", "club.js"]
+    },
+    {
+      "matches": ["https://www.futbin.com/27/squad-builder*"],
+      "js": ["formations.js"]
+    }
+  ]
+}

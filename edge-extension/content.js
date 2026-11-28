@@ -1,0 +1,178 @@
+﻿(() => {
+  "use strict";
+
+  const core = globalThis.futbinCollectorCore;
+  // 2 requests in flight, every request on one shared clock ~700 ms apart:
+  // measured 1.1-1.2 req/s, no bursts. 4 workers at 0.5 s reached ~8 req/s and
+  // got the client rate limited after ~130 requests, so this is ~7x gentler.
+  // To go faster, collect a smaller pool instead of raising the rate.
+  const WORKERS = 2;
+  const WAIT_MS = 700;
+
+  const players = new Map();
+  let running = false;
+  let stopRequested = false;
+  let complete = false;
+  let source = null;
+  let panel;
+  let status;
+
+  // Every request in this tab goes through this one clock: listing pages in the
+  // loop below and player pages inside mapPool, which is handed the same pacer.
+  const pace = core.createPacer(WAIT_MS);
+
+  function missingCount() {
+    return [...players.values()].filter((card) => card.ratings === null).length;
+  }
+
+  function setStatus(message) {
+    status.textContent = message;
+  }
+
+  function button(label, action) {
+    const element = document.createElement("button");
+    element.textContent = label;
+    element.type = "button";
+    element.style.cssText = "padding:6px;cursor:pointer;";
+    element.addEventListener("click", action);
+    return element;
+  }
+
+  function openPanel() {
+    if (panel) {
+      panel.hidden = !panel.hidden;
+      return;
+    }
+    panel = document.createElement("section");
+    panel.style.cssText = "position:fixed;top:15px;right:15px;z-index:2147483647;" +
+      "width:340px;padding:14px;background:white;color:#111;border:2px solid #222;" +
+      "font:14px sans-serif;box-shadow:0 2px 8px #555;";
+    const title = document.createElement("strong");
+    title.textContent = "FUTBIN Rating Collector";
+    status = document.createElement("p");
+    setStatus(`Apply your FUTBIN filters, then click Collect all ` +
+      `(${WORKERS} workers, ${WAIT_MS}ms apart).`);
+    const controls = document.createElement("div");
+    controls.style.cssText = "display:flex;gap:6px;flex-wrap:wrap;";
+    controls.append(
+      button("Collect all", collect),
+      button("Stop", () => { stopRequested = true; }),
+      button("Save JSON", save),
+      button("Custom IDs", () => window.dispatchEvent(new Event("futbin-custom-open"))),
+      button("Hide", () => { panel.hidden = true; })
+    );
+    panel.append(title, status, controls);
+    document.documentElement.append(panel);
+  }
+
+  async function getDocument(url) {
+    const response = await fetch(url, { credentials: "same-origin", cache: "no-store" });
+    if (!response.ok) throw new Error(`HTTP ${response.status} for ${url}`);
+    if (new URL(response.url).origin !== "https://www.futbin.com" ||
+        new URL(response.url).pathname !== new URL(url).pathname) {
+      throw new Error(`Unexpected redirect for ${url}`);
+    }
+    if (new URL(url).pathname === "/27/players" &&
+        !core.matchesListingPage(response.url, url)) {
+      throw new Error(`Listing redirect changed filters or page: ${response.url}`);
+    }
+    return new DOMParser().parseFromString(await response.text(), "text/html");
+  }
+
+  async function collect() {
+    if (running) return;
+    running = true;
+    stopRequested = false;
+    complete = false;
+    try {
+      const selected = core.listingUrl(location.href, 1);
+      if (source !== null && source !== selected) {
+        throw new Error("FUTBIN filters changed; save your data and refresh before collecting a different pool");
+      }
+      source = selected;
+
+      // Phase 1: walk the filtered listing and queue every card URL.
+      const urls = [];
+      const seen = new Set();
+      let number = 1;
+      while (number !== null && !stopRequested) {
+        const url = core.listingUrl(source, number);
+        setStatus(`Reading listing page ${number}; ${urls.length} cards queued.`);
+        await pace();
+        const page = core.listing(await getDocument(url), url, number);
+        for (const playerUrl of page.urls) {
+          const id = core.playerId(playerUrl);
+          if (seen.has(id)) continue;
+          seen.add(id);
+          urls.push(playerUrl);
+        }
+        number = page.nextPage;
+      }
+      if (stopRequested) {
+        setStatus(`Stopped: ${players.size} cards saved in memory. Click Save JSON.`);
+        return;
+      }
+
+      // Phase 2: fetch the cards with several workers in parallel.
+      const pending = urls.filter((playerUrl) => !players.has(core.playerId(playerUrl)));
+      let done = 0;
+      await core.mapPool(pending, {
+        concurrency: WORKERS,
+        waitMs: WAIT_MS,
+        pace,
+        shouldStop: () => stopRequested,
+        worker: async (playerUrl) => {
+          const id = core.playerId(playerUrl);
+          // customPlayer, not player: the listing export must carry club, league,
+          // nation and card design, otherwise the optimizer cannot apply chemistry
+          // (icons and heroes have no club - customPlayer handles that).
+          const card = core.customPlayer(await getDocument(playerUrl), playerUrl);
+          players.set(id, card);
+          done++;
+          setStatus(`Reading cards ${done}/${pending.length}; ${players.size} collected.`);
+        },
+      });
+
+      complete = !stopRequested;
+      setStatus(`${complete ? "Complete" : "Paused"}: ${players.size} cards; ` +
+        `${missingCount()} missing ratings. Click Save JSON.`);
+    } catch (error) {
+      setStatus(`Stopped: ${error.message}. Save collected data; check access before retrying.`);
+    } finally {
+      running = false;
+    }
+  }
+
+  function save() {
+    if (players.size === 0) {
+      setStatus("No cards collected yet.");
+      return;
+    }
+    if (running) {
+      setStatus("Stop the current collection before saving.");
+      return;
+    }
+    const result = {
+      source,
+      savedAt: new Date().toISOString(),
+      complete,
+      missingRatings: missingCount(),
+      players: [...players.values()]
+    };
+    const blob = new Blob([JSON.stringify(result)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `futbin-ratings-${new Date().toISOString().replace(/[:.]/g, "-")}.json`;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    setStatus(`Saved ${players.size} cards; ${missingCount()} missing ratings. ` +
+      `${complete ? "Listing complete." : "Collection incomplete."}`);
+  }
+
+  chrome.runtime.onMessage.addListener((message) => {
+    if (message.type === "open-collector") openPanel();
+  });
+})();

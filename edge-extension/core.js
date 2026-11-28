@@ -1,0 +1,294 @@
+(function (root) {
+  "use strict";
+
+  const origin = "https://www.futbin.com";
+
+  function listingUrl(base, page) {
+    const url = new URL(base);
+    if (url.origin !== origin || url.pathname !== "/27/players" ||
+        url.username || url.password || !Number.isSafeInteger(page) || page < 1) {
+      throw new Error("Expected an FC 27 FUTBIN player listing and a valid page number.");
+    }
+    url.hash = "";
+    url.searchParams.delete("page");
+    if ([...url.searchParams].length === 0) {
+      throw new Error("Apply at least one FUTBIN listing filter before collecting.");
+    }
+    url.searchParams.sort();
+    url.searchParams.set("page", String(page));
+    return url.href;
+  }
+
+  function matchesListingPage(actualUrl, expectedUrl) {
+    const actual = new URL(actualUrl);
+    const expected = new URL(expectedUrl);
+    const actualPage = actual.searchParams.getAll("page");
+    const expectedPage = expected.searchParams.getAll("page");
+    if (actualPage.length > 1 || expectedPage.length !== 1) return false;
+    const page = actualPage.length ? actualPage[0] : "1";
+    return page === expectedPage[0] &&
+      listingUrl(actual.href, 1) === listingUrl(expected.href, 1);
+  }
+
+  function clubUrl(base, page) {
+    const url = new URL(base);
+    if (url.origin !== origin || url.pathname !== "/27/my-club/club-players" ||
+        url.username || url.password || !Number.isSafeInteger(page) || page < 1 ||
+        [...url.searchParams.keys()].some((key) => key !== "page") ||
+        url.searchParams.getAll("page").length > 1) {
+      throw new Error("Open the unfiltered FC 27 My Club players page.");
+    }
+    url.hash = "";
+    url.search = "";
+    if (page > 1) url.searchParams.set("page", String(page));
+    return url.href;
+  }
+
+  function clubListing(document, base, currentPage) {
+    const headings = [...document.querySelectorAll("main.myclubpage .bold.standard-font")]
+      .map((element) => element.textContent.trim().match(/^Club House Players\s*\((\d+)\)$/i))
+      .filter(Boolean);
+    if (headings.length !== 1) throw new Error("Club player count not found.");
+    const total = Number(headings[0][1]);
+    if (!Number.isSafeInteger(total) || total < 1) throw new Error("Club has no players to collect.");
+    const rows = [...document.querySelectorAll("tr.player-row")];
+    if (!rows.length) throw new Error(`No club players found on page ${currentPage}.`);
+    const players = rows.map((row) => {
+      const links = row.querySelectorAll(".table-player-name[hx-get]");
+      if (links.length !== 1) throw new Error("Club player row is missing its details link.");
+      const path = links[0].getAttribute("hx-get");
+      const match = /^\/27\/playerspotlight\/(c[1-9]\d*)$/.exec(path || "");
+      const name = links[0].textContent.trim();
+      if (!match || !name) throw new Error("Invalid club player details link.");
+      return { clubId: match[1], name, spotlight: new URL(path, origin).href };
+    });
+    const active = [...document.querySelectorAll(".pagination-button.active")];
+    const paginationLinks = [...document.querySelectorAll(".pagination-button[href]")];
+    const singlePageWithoutControls = currentPage === 1 && active.length === 0 &&
+      paginationLinks.length === 0 && rows.length === total;
+    if (!singlePageWithoutControls &&
+        (active.length !== 1 || active[0].textContent.trim() !== String(currentPage))) {
+      throw new Error(`Club pagination did not load page ${currentPage}.`);
+    }
+    const pages = [];
+    for (const link of paginationLinks) {
+      const url = new URL(link.getAttribute("href"), base);
+      if (clubUrl(url.href, 1) !== clubUrl(base, 1)) {
+        throw new Error("Unexpected club pagination link.");
+      }
+      const values = url.searchParams.getAll("page");
+      const page = values.length ? values[0] : "1";
+      if (!/^[1-9]\d*$/.test(page) || !Number.isSafeInteger(Number(page))) {
+        throw new Error("Invalid club pagination link.");
+      }
+      pages.push(Number(page));
+    }
+    const nextPage = pages.includes(currentPage + 1) ? currentPage + 1 : null;
+    if (nextPage === null && pages.some((page) => page > currentPage)) {
+      throw new Error(`Cannot determine the next club page after ${currentPage}.`);
+    }
+    return { players, total, nextPage };
+  }
+
+  function clubPlayerLink(document, clubId) {
+    if (!/^c[1-9]\d*$/.test(clubId)) throw new Error("Invalid club player ID.");
+    const links = new Set();
+    for (const element of document.querySelectorAll("a[href]")) {
+      const url = new URL(element.getAttribute("href"), origin);
+      if (url.origin === origin && !url.username && !url.password &&
+          new RegExp(`^/27/player/${clubId}/[^/]+/?$`).test(url.pathname)) {
+        links.add(url.href);
+      }
+    }
+    if (links.size !== 1) throw new Error(`Could not identify the player page for ${clubId}.`);
+    return [...links][0];
+  }
+
+  function playerId(url) {
+    const parsed = new URL(url, origin);
+    const match = parsed.pathname.match(/^\/27\/player\/(\d+)\/[^/]+\/?$/);
+    if (parsed.origin !== origin || !match) {
+      throw new Error(`Unexpected player URL: ${url}`);
+    }
+    return match[1];
+  }
+
+  function searchResults(data) {
+    if (!Array.isArray(data)) throw new Error("Unexpected FUTBIN search response.");
+    const cards = new Map();
+    for (const item of data) {
+      if (!item || typeof item !== "object" || typeof item.location?.url !== "string") {
+        throw new Error("Incomplete card in FUTBIN search response.");
+      }
+      const url = new URL(item.location.url, origin);
+      if (url.origin !== origin || url.username || url.password ||
+          !/^\/27\/player\//.test(url.pathname)) continue;
+      const id = playerId(url.href);
+      if (String(item.id) !== id || !/^[1-9]\d*$/.test(id) ||
+          typeof item.name !== "string" || !item.name.trim()) {
+        throw new Error("Invalid card identity in FUTBIN search response.");
+      }
+      const rating = item.ratingSquare && item.ratingSquare.rating;
+      cards.set(id, {
+        id, url: url.href, name: item.name.trim(),
+        rating: /^\d{1,2}$/.test(String(rating)) ? String(rating) : null,
+        position: typeof item.position === "string" && item.position.trim() ? item.position.trim() : null,
+        version: typeof item.version === "string" && item.version.trim() ? item.version.trim() : null,
+        club: typeof item.clubImage?.fixed?.name === "string" && item.clubImage.fixed.name.trim()
+          ? item.clubImage.fixed.name.trim() : null
+      });
+    }
+    return [...cards.values()];
+  }
+
+  function appendCardId(text, id) {
+    const ids = text.trim() ? text.trim().split(/[\s,]+/) : [];
+    if (ids.some((value) => !/^[1-9]\d*$/.test(value)) || !/^[1-9]\d*$/.test(id)) {
+      throw new Error("Fix invalid card IDs before adding a search result.");
+    }
+    if (ids.includes(id)) throw new Error(`Card ${id} is already in the list.`);
+    return ids.concat(id).join(", ");
+  }
+
+  // One shared clock for every request in a page. Each call claims the next free
+  // slot, so requests leave evenly spaced no matter how many workers are running;
+  // the gap is randomised to 0.85x-1.45x the nominal wait so the cadence is not
+  // perfectly periodic.
+  function createPacer(waitMs) {
+    let nextSlot = 0;
+    return async function pace() {
+      if (waitMs <= 0) return;
+      const now = Date.now();
+      if (nextSlot < now) nextSlot = now;
+      const slot = nextSlot + waitMs * (0.85 + Math.random() * 0.6);
+      nextSlot = slot;
+      const delay = slot - Date.now();
+      if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+    };
+  }
+
+  // Run `worker` over `items` with at most `concurrency` requests in flight.
+  //
+  // The item start is paced by the shared clock, and the clock is also handed to
+  // the worker as `pace()` so a worker that needs several requests (the club
+  // collector does two per item) can keep every single request in the same even
+  // rhythm instead of firing a burst.
+  async function mapPool(items, { concurrency, waitMs, worker, shouldStop, pace }) {
+    const queue = items.slice();
+    const failures = [];
+    const stop = () => failures.length > 0 || (shouldStop && shouldStop());
+    const paceRequest = pace || createPacer(waitMs);
+    async function run() {
+      while (!stop() && queue.length) {
+        const item = queue.shift();
+        await paceRequest();
+        if (stop()) return;
+        try {
+          await worker(item, paceRequest);
+        } catch (error) {
+          failures.push(error);
+        }
+      }
+    }
+    const runners = [];
+    for (let i = 0; i < Math.min(concurrency, items.length); i++) runners.push(run());
+    await Promise.all(runners);
+    if (failures.length) throw failures[0];
+  }
+
+  function player(document, url) {
+    const id = playerId(url);
+    const script = document.querySelector("script[data-futbin-ratings-data-script]");
+    const title = document.querySelector('meta[property="og:title"]');
+    const position = document.querySelector(".playercard-27-position");
+    const overallElement = document.querySelector(".playercard-27-rating");
+    const canonical = document.querySelector('meta[property="og:url"]');
+    if (!title || !title.content || !position || !position.textContent.trim() ||
+        !overallElement || !/^\d{1,2}$/.test(overallElement.textContent.trim()) ||
+        !canonical || playerId(canonical.content) !== id) {
+      throw new Error(`Player details missing or mismatched for ${url}`);
+    }
+    const overall = Number(overallElement.textContent.trim());
+    if (!script) return {
+      id, url, title: title.content, position: position.textContent.trim(), overall,
+      ratings: null, ratingError: "FUTBIN rating matrix is absent from this player page"
+    };
+    const ratings = JSON.parse(script.textContent);
+    if (!ratings || !Array.isArray(ratings.ratingsPerChemistry) ||
+        ratings.ratingsPerChemistry.length === 0) {
+      throw new Error(`Invalid FUTBIN rating matrix for ${url}`);
+    }
+    return { id, url, title: title.content, position: position.textContent.trim(), overall, ratings };
+  }
+
+  function customPlayer(document, url) {
+    const card = player(document, url);
+    const wrapper = document.querySelector('.player-card-wrapper[data-version-slot="player-card"]');
+    if (!wrapper || wrapper.getAttribute("data-id") !== card.id) {
+      throw new Error(`Main player card not found for ${url}`);
+    }
+    const info = wrapper.querySelector(".playercard-27-info-row");
+    const background = wrapper.querySelector(".playercard-27-bg");
+    const image = document.querySelector('meta[property="og:image"]');
+    if (!info || !image || !background) throw new Error(`Card metadata missing for ${url}`);
+    function link(selector, kind, required = true) {
+      const element = info.querySelector(selector);
+      const srcset = element && element.getAttribute("srcset");
+      const match = srcset && srcset.match(new RegExp(`/img/${kind}/(?:light/|dark/)?(\\d+)\\.png`));
+      const name = element && element.getAttribute("title");
+      if (!match || !name) {
+        // Icons and Heroes have no club on their card; keep the shape so the
+        // optimizer can apply icon/hero chemistry instead of aborting.
+        if (!required) return { id: null, name: "No club" };
+        throw new Error(`Missing ${kind} metadata for ${url}`);
+      }
+      return { id: match[1], name };
+    }
+    const portrait = (image.getAttribute("content") || "").match(/\/img\/players\/(\d+)\.png/);
+    const design = (background.getAttribute("srcset") || "").match(/\/img\/cards\/hd\/([^/?]+)\.png/);
+    if (!portrait || !design) throw new Error(`Missing portrait or card design for ${url}`);
+    return {
+      ...card,
+      nation: link("img[alt='Nation']", "nation"),
+      league: link("img[alt='League']", "league"),
+      club: link("img[alt='Club']", "clubs", false),
+      portrait_id: portrait[1],
+      card_design: design[1]
+    };
+  }
+
+  function listing(document, url, currentPage) {
+    const players = new Map();
+    for (const anchor of document.querySelectorAll("a.player-row-playercard[href]")) {
+      const link = new URL(anchor.getAttribute("href"), url).href;
+      players.set(playerId(link), link);
+    }
+    if (players.size === 0) {
+      throw new Error(`No player cards found on ${url}; check filters or access.`);
+    }
+    const pageNumbers = [];
+    for (const anchor of document.querySelectorAll("a.pagination-button[href]")) {
+      const next = new URL(anchor.getAttribute("href"), url);
+      if (listingUrl(next.href, 1) !== listingUrl(url, 1)) {
+        throw new Error(`Unexpected pagination link: ${next.href}`);
+      }
+      const pages = next.searchParams.getAll("page");
+      if (pages.length > 1 || (pages.length === 1 &&
+          (!/^[1-9]\d*$/.test(pages[0]) || !Number.isSafeInteger(Number(pages[0]))))) {
+        throw new Error(`Invalid pagination link: ${next.href}`);
+      }
+      pageNumbers.push(pages.length ? Number(pages[0]) : 1);
+    }
+    const nextPage = pageNumbers.includes(currentPage + 1) ? currentPage + 1 : null;
+    if (nextPage === null && pageNumbers.some((page) => page > currentPage)) {
+      throw new Error(`Cannot determine the next page after ${currentPage}.`);
+    }
+    return { urls: [...players.values()], nextPage };
+  }
+
+  const api = { listingUrl, matchesListingPage, clubUrl, clubListing, clubPlayerLink,
+    playerId, searchResults, appendCardId, player, customPlayer, listing,
+    createPacer, mapPool };
+  if (typeof module !== "undefined" && module.exports) module.exports = api;
+  else root.futbinCollectorCore = api;
+})(globalThis);
