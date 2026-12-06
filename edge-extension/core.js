@@ -30,29 +30,52 @@
       listingUrl(actual.href, 1) === listingUrl(expected.href, 1);
   }
 
+  // Club filters (ovr, type, version, ...) are part of the page URL and must be
+  // kept on every page; only `page` is rewritten. Query parameters are sorted by
+  // key and value so two URLs with the same filters compare equal no matter what
+  // order they were written in. Repeated keys (ovr=90plus&ovr=85to89) are kept.
   function clubUrl(base, page) {
     const url = new URL(base);
+    const pages = url.searchParams.getAll("page");
     if (url.origin !== origin || url.pathname !== "/27/my-club/club-players" ||
         url.username || url.password || !Number.isSafeInteger(page) || page < 1 ||
-        [...url.searchParams.keys()].some((key) => key !== "page") ||
-        url.searchParams.getAll("page").length > 1) {
-      throw new Error("Open the unfiltered FC 27 My Club players page.");
+        pages.length > 1 || (pages.length === 1 && !/^[1-9]\d*$/.test(pages[0]))) {
+      throw new Error("Expected an FC 27 My Club players page and a valid page number.");
     }
     url.hash = "";
-    url.search = "";
+    url.searchParams.delete("page");
     if (page > 1) url.searchParams.set("page", String(page));
+    const entries = [...url.searchParams].sort(([aKey, aValue], [bKey, bValue]) => {
+      if (aKey !== bKey) return aKey < bKey ? -1 : 1;
+      return aValue < bValue ? -1 : aValue > bValue ? 1 : 0;
+    });
+    url.search = "";
+    for (const [key, value] of entries) url.searchParams.append(key, value);
     return url.href;
   }
 
-  function clubListing(document, base, currentPage) {
-    const headings = [...document.querySelectorAll("main.myclubpage .bold.standard-font")]
+  function clubFiltered(url) {
+    return [...new URL(url).searchParams.keys()].some((key) => key !== "page");
+  }
+
+  function clubListing(document, base, currentPage, options = {}) {
+    const filtered = options.filtered === true;
+    // The heading count is a useful check for the whole club, but on a filtered
+    // page FUTBIN may keep showing the whole-club count (or drop the heading), so
+    // it is optional here and the caller falls back to the rows it actually read.
+    const totals = [...document.querySelectorAll("main.myclubpage .bold.standard-font")]
       .map((element) => element.textContent.trim().match(/^Club House Players\s*\((\d+)\)$/i))
       .filter(Boolean);
-    if (headings.length !== 1) throw new Error("Club player count not found.");
-    const total = Number(headings[0][1]);
-    if (!Number.isSafeInteger(total) || total < 1) throw new Error("Club has no players to collect.");
+    if (totals.length > 1) throw new Error("Ambiguous club player count.");
+    const total = totals.length ? Number(totals[0][1]) : null;
+    if (total !== null && (!Number.isSafeInteger(total) || total < 1)) {
+      throw new Error("Club has no players to collect.");
+    }
     const rows = [...document.querySelectorAll("tr.player-row")];
-    if (!rows.length) throw new Error(`No club players found on page ${currentPage}.`);
+    if (!rows.length) {
+      throw new Error(filtered ? "No club players match these filters." :
+        `No club players found on page ${currentPage}.`);
+    }
     const players = rows.map((row) => {
       const links = row.querySelectorAll(".table-player-name[hx-get]");
       if (links.length !== 1) throw new Error("Club player row is missing its details link.");
@@ -65,7 +88,8 @@
     const active = [...document.querySelectorAll(".pagination-button.active")];
     const paginationLinks = [...document.querySelectorAll(".pagination-button[href]")];
     const singlePageWithoutControls = currentPage === 1 && active.length === 0 &&
-      paginationLinks.length === 0 && rows.length === total;
+      paginationLinks.length === 0 &&
+      (filtered || total === null || rows.length === total);
     if (!singlePageWithoutControls &&
         (active.length !== 1 || active[0].textContent.trim() !== String(currentPage))) {
       throw new Error(`Club pagination did not load page ${currentPage}.`);
@@ -73,12 +97,14 @@
     const pages = [];
     for (const link of paginationLinks) {
       const url = new URL(link.getAttribute("href"), base);
-      if (clubUrl(url.href, 1) !== clubUrl(base, 1)) {
+      if (url.origin !== origin || url.pathname !== "/27/my-club/club-players" ||
+          url.username || url.password) {
         throw new Error("Unexpected club pagination link.");
       }
       const values = url.searchParams.getAll("page");
       const page = values.length ? values[0] : "1";
-      if (!/^[1-9]\d*$/.test(page) || !Number.isSafeInteger(Number(page))) {
+      if (values.length > 1 || !/^[1-9]\d*$/.test(page) ||
+          !Number.isSafeInteger(Number(page))) {
         throw new Error("Invalid club pagination link.");
       }
       pages.push(Number(page));
@@ -151,8 +177,8 @@
   }
 
   // One shared clock for every request in a page. Each call claims the next free
-  // slot, so requests leave evenly spaced no matter how many workers are running;
-  // the gap is randomised to 0.85x-1.45x the nominal wait so the cadence is not
+  // slot, so requests leave evenly spaced even when several are queued; the gap
+  // is randomised to 0.85x-1.45x the nominal wait so the cadence is not
   // perfectly periodic.
   function createPacer(waitMs) {
     let nextSlot = 0;
@@ -169,8 +195,9 @@
 
   // Run `worker` over `items` with at most `concurrency` requests in flight.
   //
-  // The item start is paced by the shared clock, and the clock is also handed to
-  // the worker as `pace()` so a worker that needs several requests (the club
+  // The collectors pass concurrency 1 so only one request is ever in flight. The
+  // item start is paced by the shared clock, and the clock is also handed to the
+  // worker as `pace()` so a worker that needs several requests (the club
   // collector does two per item) can keep every single request in the same even
   // rhythm instead of firing a burst.
   async function mapPool(items, { concurrency, waitMs, worker, shouldStop, pace }) {
@@ -286,9 +313,9 @@
     return { urls: [...players.values()], nextPage };
   }
 
-  const api = { listingUrl, matchesListingPage, clubUrl, clubListing, clubPlayerLink,
-    playerId, searchResults, appendCardId, player, customPlayer, listing,
-    createPacer, mapPool };
+  const api = { listingUrl, matchesListingPage, clubUrl, clubFiltered, clubListing,
+    clubPlayerLink, playerId, searchResults, appendCardId, player, customPlayer,
+    listing, createPacer, mapPool };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.futbinCollectorCore = api;
 })(globalThis);

@@ -19,29 +19,34 @@ click the toolbar icon on a supported FC 27 page to open the panel.
 
 | Goal | Page to open | Use |
 | --- | --- | --- |
-| Your personal club | `futbin.com/27/my-club/club-players` (clear all filters) | *Collect all* -> *Save JSON* |
+| Your personal club | `futbin.com/27/my-club/club-players` (any club filters, or none) | *Collect all* -> *Save JSON* |
 | A league / pool | `futbin.com/27/players` **with at least one filter** | *Collect all* -> *Save JSON* |
 | Specific cards | `futbin.com/27/players` | *Custom IDs* -> search or paste IDs -> *Collect* -> *Save JSON* |
 
 Exports land in your Downloads folder, e.g.
 `futbin-club-2026-11-28T14-22-10-123Z.json`.
 
-The collector runs **4 workers at 0.5 s apart per worker (~8 requests/s)**, which
-is 8x the original one-request-per-second loop. Each request waits 0.5 s, so a
-club item costs two requests (spotlight + player page) and a 400-item club takes
-roughly 2 minutes instead of 13.
+The club collector keeps FUTBIN's own club filters on every page it reads. Both
+`futbin.com/27/my-club/club-players?ovr=90plus&ovr=85to89&ovr=80to84` and
+`futbin.com/27/my-club/club-players?type=gold&type=special` collect only the
+matching cards, and the saved `club_source` records the filtered URL (with
+`club_filtered` marking it as filtered). Leave every filter off to collect the
+whole club. Filtered exports are still chemistry-aware - just leave enough
+players to fill the XI and the 7-man bench.
 
-> **Rate limiting:** at ~8 req/s FUTBIN's Cloudflare sometimes answers
-> `Error - 403. Your client does not have permission to access this page at this
-> time`, which lasts several minutes. If that happens, stop, wait 5-15 minutes,
-> and continue - **do not reload the tab**, the collected cards live in it; click
-> *Collect all* again. To collect more gently, edit the constants at the top of
-> `content.js`, `club.js`, `custom.js`:
->
-> ```js
-> const WORKERS = 2;   // was 4
-> const WAIT_MS = 1000; // was 500  (~2 req/s)
-> ```
+The collector runs **one request at a time with a 1.0 s nominal gap** (the gap is
+jittered to 0.85x-1.45x, so request starts are 0.85-1.45 s apart and the average
+is roughly 0.9 requests/s with no bursts). A club item costs two requests
+(spotlight + player page), so a 400-item club takes about 15 minutes and a
+67-item club about 2.5 minutes.
+
+> **Rate limiting:** Cloudflare can still answer `Error - 403. Your client does
+> not have permission to access this page at this time` after a long run, which
+> lasts several minutes. If that happens, stop, wait 5-15 minutes, and continue -
+> **do not reload the tab**, the collected cards live in it; click *Collect all*
+> again. The shipped pacing is deliberately conservative; if you need to go
+> gentler, raise `WAIT_MS` at the top of `content.js`, `club.js` and `custom.js`
+> and keep `WORKERS` at 1.
 
 Collection must reach *Complete* before you save: the optimizer rejects exports
 that are not marked complete.
@@ -99,6 +104,41 @@ card identity - a club export, a custom-ID export, or a listing export made with
 the current extension. A plain older listing export is optimized differently: it
 maximizes printed ratings at chemistry 3 and takes no bench, because it carries
 no club/league/nation data.
+
+### Adding cards to a club pool
+
+To test a card you do not own yet, collect it with the *Custom IDs* panel, then
+merge it into a copy of the club export:
+
+```powershell
+python simulate_add.py --club club.json --add futbin-custom-2026-12-03.json
+```
+
+This writes `club-plus-additions.json` (or `--output PATH`) as a normal collector
+export and does **not** run the optimizer. Optimize the merged pool once, with a
+separate output path so the original result is not overwritten:
+
+```powershell
+python optimize_squad.py --players club-plus-additions.json --output club-plus-additions-best-squad.json
+```
+
+Already-owned cards are skipped, the club export is never modified, and the
+default merged file is not overwritten - pass `--output` for a new path instead.
+
+### Seasonal league requirements
+
+For a seasonal objective such as "at least 7 Premier League starters", use the
+standalone helper. It leaves `optimize_squad.py` unchanged:
+
+```powershell
+python seasonal_requirement.py --players club.json --league "Premier League" --min-players 7
+```
+
+`--league` accepts a league name or FUTBIN league ID. The count applies to the
+11 starting players only - the manager and bench do not count. Add
+`--output seasonal-best-squad.json` to save the full result. This script is
+separate from the normal optimizer, so a temporary seasonal rule never changes a
+regular run.
 
 ### Output
 
@@ -207,15 +247,18 @@ python optimize_squad.py --players pool.json --drop-design ultimate_scream
 Every request is a chance to get rate limited, so the cheapest fix is to make
 fewer of them rather than make them faster.
 
-| workflow | requests | at ~1.2 req/s |
+| workflow | requests | at ~0.9 req/s |
 | --- | --- | --- |
-| a 67-item club (2 listing pages + 2 per item) | **~136** | **~2 min** |
-| full 85+ pool with the listing collector | ~44 listing pages + 1312 player pages = **~1356** | ~19 min |
+| a 67-item club (2 listing pages + 2 per item) | **~136** | **~2.5 min** |
+| full 85+ pool with the listing collector | ~44 listing pages + 1312 player pages = **~1356** | ~26 min |
 
 Ways to spend fewer requests:
 
-* **Collect your club, not the whole game.** A club is a couple of minutes; an
-  85+ pool is a quarter of an hour.
+* **Collect your club, not the whole game.** A typical club is a couple of
+  minutes; an 85+ pool is half an hour.
+* **Filter your club.** Collect only the OVR bands or card types you need, e.g.
+  `?ovr=90plus&ovr=85to89` or `?type=gold&type=special`; the collector keeps the
+  filters on every page, so it only spends requests on matching cards.
 * Narrow the pool before collecting (`player_rating=88-99`, one league, one
   position) instead of pulling everything.
 * Collect once and keep the JSON; never re-collect what you already have.
@@ -223,37 +266,35 @@ Ways to spend fewer requests:
 
 ### Pacing
 
-The collectors use **2 requests in flight, one every ~700 ms, on a single shared
-clock** - measured **1.1-1.2 requests/s with no bursts**
-(`WORKERS = 2`, `WAIT_MS = 700` at the top of `content.js`, `club.js` and
-`custom.js`).
+The collectors use **one request in flight, on a single shared clock, with a
+1.0 s nominal gap** (`WORKERS = 1`, `WAIT_MS = 1000` at the top of `content.js`,
+`club.js` and `custom.js`). The gap is randomised to 0.85x-1.45x, so request
+starts are 0.85-1.45 s apart and the average is about **0.9 requests/s with no
+bursts**.
 
 Every request in a tab goes through the same pacer (`core.createPacer`): listing
 pages, and *both* requests of a club item (the spotlight fragment and the player
 page). A worker that needs two requests calls `pace()` again between them, so it
 cannot fire a pair back-to-back and slip past the rate.
 
-Two knobs with two different jobs:
+Two constants:
 
-* `WORKERS` - how many requests may be in flight at once. Only hides latency;
-  it does **not** raise the request rate.
-* `WAIT_MS` - the minimum gap between requests. This is the rate knob:
-  requests/s ≈ 1 / (`WAIT_MS` x 1.15), jittered to 0.85x-1.45x.
+* `WORKERS` - how many requests may be in flight. It is **1 on purpose**: extra
+  workers do not raise the request rate, they only overlap responses, and the
+  earlier 4-worker build is what triggered Cloudflare. Leave it at 1.
+* `WAIT_MS` - the nominal gap between request starts. This is the rate knob:
+  requests/s ≈ 1 / (`WAIT_MS` x 1.15), jittered to 0.85x-1.45x. The shipped
+  1000 ms gives ~0.9 req/s; raise it to go slower.
 
-Workers share one clock rather than each sleeping on their own. With a
-per-worker sleep they all wake at the same instant and fire a burst of `WORKERS`
-requests together, which is worse for a WAF than the average rate suggests.
-Measured with 10 items and an 800 ms page:
-
-```
-club-style (2 requests/item): 20 requests in 17.5 s = 1.14 req/s, peak 2 in flight
-listing-style (1 request/item): 10 requests in 8.9 s = 1.13 req/s, peak 2 in flight
-```
+Requests share one clock rather than each sleeping on its own. With a
+per-request sleep they would wake at the same instant and fire a burst, which is
+worse for a WAF than the average rate suggests. The older 2-worker, 700 ms build
+ran at ~1.2 req/s; the current 1-worker, 1000 ms build is ~0.9 req/s.
 
 4 workers at 0.5 s reached ~8 req/s and triggered a Cloudflare rate limit after
-about 130 requests, so the shipped setting is ~7x gentler. If you do get blocked
-with `Error - 403 ... does not have permission`, stop for 15-30 minutes - the
-block is temporary and your account is fine.
+about 130 requests, so the shipped setting is about 9x gentler. If you do get
+blocked with `Error - 403 ... does not have permission`, stop for 15-30 minutes -
+the block is temporary and your account is fine.
 
 ## Known limitations
 
@@ -326,5 +367,7 @@ edge-extension/
   background.js     toolbar click -> open the panel
 optimize_squad.py   CLI, hybrid optimizer, reporting
 custom_squad.py     chemistry-aware MILP optimizer for club/custom pools
+simulate_add.py     merge new cards into a club export (no optimizer run)
+seasonal_requirement.py  seasonal league-count variant (standalone)
 futbin-formations.json   captured formation slot layouts
 ```

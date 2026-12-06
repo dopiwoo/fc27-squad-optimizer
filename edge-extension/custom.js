@@ -1,12 +1,13 @@
 ﻿(() => {
   "use strict";
   const core = globalThis.futbinCollectorCore;
-  // 2 requests in flight, every request on one shared clock ~700 ms apart:
-  // measured 1.1-1.2 req/s, no bursts. 4 workers at 0.5 s reached ~8 req/s and
-  // got the client rate limited after ~130 requests, so this is ~7x gentler.
-  // To go faster, collect a smaller pool instead of raising the rate.
-  const WORKERS = 2;
-  const WAIT_MS = 700;
+  // One request in flight, with a nominal 1 s gap (jittered to 0.85x-1.45x, so
+  // 0.85-1.45 s between request starts) - about 0.9 requests/s with no bursts.
+  // 4 workers at 0.5 s reached ~8 req/s and got the client rate limited after
+  // ~130 requests; keep this at one worker and do not shorten the wait.
+  const WORKERS = 1;
+  const WAIT_MS = 1000;
+  const PACING = `${WORKERS} worker${WORKERS === 1 ? "" : "s"}, ${WAIT_MS} ms apart`;
   let panel;
   let status;
   let input;
@@ -160,7 +161,7 @@
     try {
       const pending = ids.filter((id) => !cached.has(id));
       let done = 0;
-      status.textContent = `Collecting ${pending.length} cards with ${WORKERS} workers...`;
+      status.textContent = `Collecting ${pending.length} cards (${PACING})...`;
       await core.mapPool(pending, {
         concurrency: WORKERS,
         waitMs: WAIT_MS,

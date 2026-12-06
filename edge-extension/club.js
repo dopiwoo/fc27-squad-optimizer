@@ -1,12 +1,13 @@
 ﻿(() => {
   "use strict";
   const core = globalThis.futbinCollectorCore;
-  // 2 requests in flight, every request on one shared clock ~700 ms apart:
-  // measured 1.1-1.2 req/s, no bursts. 4 workers at 0.5 s reached ~8 req/s and
-  // got the client rate limited after ~130 requests, so this is ~7x gentler.
-  // To go faster, collect a smaller pool instead of raising the rate.
-  const WORKERS = 2;
-  const WAIT_MS = 700;
+  // One request in flight, with a nominal 1 s gap (jittered to 0.85x-1.45x, so
+  // 0.85-1.45 s between request starts) - about 0.9 requests/s with no bursts.
+  // 4 workers at 0.5 s reached ~8 req/s and got the client rate limited after
+  // ~130 requests; keep this at one worker and do not shorten the wait.
+  const WORKERS = 1;
+  const WAIT_MS = 1000;
+  const PACING = `${WORKERS} worker${WORKERS === 1 ? "" : "s"}, ${WAIT_MS} ms apart`;
 
   const collected = new Map();
   let panel;
@@ -42,8 +43,7 @@
     const title = document.createElement("strong");
     title.textContent = "FUTBIN Club Collector";
     status = document.createElement("p");
-    status.textContent = `Clear all club filters, then click Collect all ` +
-      `(${WORKERS} workers, ${WAIT_MS}ms apart).`;
+    status.textContent = `Apply any club filters, then click Collect all (${PACING}).`;
     panel.append(title, status, button("Collect all", collect),
       button("Stop", () => { stopRequested = true; }),
       button("Save JSON", save), button("Hide", () => { panel.hidden = true; }));
@@ -67,10 +67,11 @@
     complete = false;
     try {
       source = core.clubUrl(location.href, 1);
+      const filtered = core.clubFiltered(source);
 
       // Phase 1: read the club listing pages sequentially and queue the items.
       const items = new Map();
-      let total;
+      let reportedTotal = null;
       let page = 1;
       while (page !== null && !stopRequested) {
         const url = core.clubUrl(source, page);
@@ -83,11 +84,17 @@
             result.url.searchParams.getAll("page").length > 1 || actualPage !== String(page)) {
           throw new Error(`Unexpected club page ${page} redirect.`);
         }
-        const listing = core.clubListing(result.document, url, page);
-        if (total !== undefined && total !== listing.total) {
-          throw new Error("Club player count changed while reading pages; sync and retry.");
+        const listing = core.clubListing(result.document, url, page, { filtered });
+        // On a filtered page the heading can still show the whole-club count, so
+        // only an unfiltered walk may use it as a completeness check; a filtered
+        // walk trusts the rows on the pages it actually read.
+        if (!filtered) {
+          if (reportedTotal !== null && listing.total !== null &&
+              reportedTotal !== listing.total) {
+            throw new Error("Club player count changed while reading pages; sync and retry.");
+          }
+          if (listing.total !== null) reportedTotal = listing.total;
         }
-        total = listing.total;
         for (const item of listing.players) {
           if (items.has(item.clubId)) throw new Error(`Duplicate club item ${item.clubId} across pages.`);
           items.set(item.clubId, item);
@@ -98,15 +105,22 @@
         status.textContent = "Stopped. Click Collect all to resume in this tab.";
         return;
       }
-      if (items.size !== total) {
-        throw new Error(`Found ${items.size} club items, but FUTBIN reports ${total}.`);
+      let total;
+      if (filtered) {
+        total = items.size;
+      } else {
+        if (reportedTotal === null) throw new Error("Club player count not found.");
+        if (items.size !== reportedTotal) {
+          throw new Error(`Found ${items.size} club items, but FUTBIN reports ${reportedTotal}.`);
+        }
+        total = reportedTotal;
       }
       for (const clubId of collected.keys()) {
         if (!items.has(clubId)) collected.delete(clubId);
       }
       clubItems = total;
 
-      // Phase 2: read the remaining items with several workers in parallel.
+      // Phase 2: read the remaining items one at a time.
       const pending = [...items.values()].filter((item) => !collected.has(item.clubId));
       let processed = 0;
       await core.mapPool(pending, {
@@ -148,13 +162,14 @@
 
   function save() {
     if (running || !complete) {
-      status.textContent = "Finish collecting the full club before saving.";
+      status.textContent = "Finish collecting the selected club pages before saving.";
       return;
     }
     const cards = new Map();
     for (const card of collected.values()) cards.set(card.id, card);
     const data = {
-      source: "custom-card-ids", club_source: source, club_items: clubItems,
+      source: "custom-card-ids", club_source: source,
+      club_filtered: core.clubFiltered(source), club_items: clubItems,
       complete: true, requested_ids: [...cards.keys()], players: [...cards.values()]
     };
     const url = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: "application/json" }));

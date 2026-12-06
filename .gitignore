@@ -8,6 +8,8 @@ __pycache__/
 futbin-ratings-*.json
 futbin-club-*.json
 futbin-custom-*.json
+club.json
+club-plus-additions.json
 
 # optimizer output
 best-squad.json
