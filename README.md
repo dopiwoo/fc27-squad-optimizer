@@ -23,6 +23,10 @@ click the toolbar icon on a supported FC 27 page to open the panel.
 | A league / pool | `futbin.com/27/players` **with at least one filter** | *Collect all* -> *Save JSON* |
 | Specific cards | `futbin.com/27/players` | *Custom IDs* -> search or paste IDs -> *Collect* -> *Save JSON* |
 
+Evolution cards use FUTBIN ids like `824_257` (base player id plus the evolution
+path id). They are supported by the club, listing and *Custom IDs* collectors;
+paste the full id including the underscore.
+
 Exports land in your Downloads folder, e.g.
 `futbin-club-2026-11-28T14-22-10-123Z.json`.
 

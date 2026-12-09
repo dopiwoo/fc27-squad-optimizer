@@ -2,6 +2,14 @@
   "use strict";
 
   const origin = "https://www.futbin.com";
+  // Base cards are numeric ("824"); evolution versions append the evolution
+  // path id ("824_257"). Both appear in player URLs, club rows and Custom IDs.
+  const CARD_ID = /^[1-9]\d*(?:_\d+)?$/;
+  const CLUB_ITEM_ID = /^c[1-9]\d*(?:_\d+)?$/;
+
+  function isCardId(value) {
+    return CARD_ID.test(String(value));
+  }
 
   function listingUrl(base, page) {
     const url = new URL(base);
@@ -80,7 +88,7 @@
       const links = row.querySelectorAll(".table-player-name[hx-get]");
       if (links.length !== 1) throw new Error("Club player row is missing its details link.");
       const path = links[0].getAttribute("hx-get");
-      const match = /^\/27\/playerspotlight\/(c[1-9]\d*)$/.exec(path || "");
+      const match = /^\/27\/playerspotlight\/(c[1-9]\d*(?:_\d+)?)$/.exec(path || "");
       const name = links[0].textContent.trim();
       if (!match || !name) throw new Error("Invalid club player details link.");
       return { clubId: match[1], name, spotlight: new URL(path, origin).href };
@@ -117,22 +125,28 @@
   }
 
   function clubPlayerLink(document, clubId) {
-    if (!/^c[1-9]\d*$/.test(clubId)) throw new Error("Invalid club player ID.");
-    const links = new Set();
+    if (!CLUB_ITEM_ID.test(clubId)) throw new Error("Invalid club player ID.");
+    // Club spotlight links use the "c..." item id; some pages link straight to
+    // the canonical "/27/player/<id>/..." page instead. Accept either, preferring
+    // the club-item link so an evolution row cannot resolve to the base card.
+    const clubPath = new RegExp(`^/27/player/${clubId}/[^/]+/?$`);
+    const directPath = new RegExp(`^/27/player/${clubId.slice(1)}/[^/]+/?$`);
+    const clubLinks = new Set();
+    const directLinks = new Set();
     for (const element of document.querySelectorAll("a[href]")) {
       const url = new URL(element.getAttribute("href"), origin);
-      if (url.origin === origin && !url.username && !url.password &&
-          new RegExp(`^/27/player/${clubId}/[^/]+/?$`).test(url.pathname)) {
-        links.add(url.href);
-      }
+      if (url.origin !== origin || url.username || url.password) continue;
+      if (clubPath.test(url.pathname)) clubLinks.add(url.href);
+      else if (directPath.test(url.pathname)) directLinks.add(url.href);
     }
+    const links = clubLinks.size ? clubLinks : directLinks;
     if (links.size !== 1) throw new Error(`Could not identify the player page for ${clubId}.`);
     return [...links][0];
   }
 
   function playerId(url) {
     const parsed = new URL(url, origin);
-    const match = parsed.pathname.match(/^\/27\/player\/(\d+)\/[^/]+\/?$/);
+    const match = parsed.pathname.match(/^\/27\/player\/([1-9]\d*(?:_\d+)?)\/[^/]+\/?$/);
     if (parsed.origin !== origin || !match) {
       throw new Error(`Unexpected player URL: ${url}`);
     }
@@ -150,7 +164,7 @@
       if (url.origin !== origin || url.username || url.password ||
           !/^\/27\/player\//.test(url.pathname)) continue;
       const id = playerId(url.href);
-      if (String(item.id) !== id || !/^[1-9]\d*$/.test(id) ||
+      if (String(item.id) !== id || !isCardId(id) ||
           typeof item.name !== "string" || !item.name.trim()) {
         throw new Error("Invalid card identity in FUTBIN search response.");
       }
@@ -169,7 +183,7 @@
 
   function appendCardId(text, id) {
     const ids = text.trim() ? text.trim().split(/[\s,]+/) : [];
-    if (ids.some((value) => !/^[1-9]\d*$/.test(value)) || !/^[1-9]\d*$/.test(id)) {
+    if (ids.some((value) => !isCardId(value)) || !isCardId(id)) {
       throw new Error("Fix invalid card IDs before adding a search result.");
     }
     if (ids.includes(id)) throw new Error(`Card ${id} is already in the list.`);
@@ -314,8 +328,8 @@
   }
 
   const api = { listingUrl, matchesListingPage, clubUrl, clubFiltered, clubListing,
-    clubPlayerLink, playerId, searchResults, appendCardId, player, customPlayer,
-    listing, createPacer, mapPool };
+    clubPlayerLink, playerId, isCardId, searchResults, appendCardId, player,
+    customPlayer, listing, createPacer, mapPool };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.futbinCollectorCore = api;
 })(globalThis);
