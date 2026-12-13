@@ -19,7 +19,7 @@ click the toolbar icon on a supported FC 27 page to open the panel.
 
 | Goal | Page to open | Use |
 | --- | --- | --- |
-| Your personal club | `futbin.com/27/my-club/club-players` (any club filters, or none) | *Collect all* -> *Save JSON* |
+| Your personal club | `futbin.com/27/my-club/club-players` (any club filters, or none) | *List IDs* -> `diff_players.py` -> *Collect IDs*, or *Collect all* -> *Save JSON* |
 | A league / pool | `futbin.com/27/players` **with at least one filter** | *Collect all* -> *Save JSON* |
 | Specific cards | `futbin.com/27/players` | *Custom IDs* -> search or paste IDs -> *Collect* -> *Save JSON* |
 
@@ -65,8 +65,8 @@ python optimize_squad.py --players futbin-club-2026-11-28T14-22-10-123Z.json
 ```
 
 Output goes to `custom-best-squad.json` (or `best-squad.json` for listing
-exports) unless you pass `--output`. It refuses to overwrite a default output
-file - use `--output <path>` to write again.
+exports) unless you pass `--output`. An existing output file is overwritten;
+pass `--output <path>` to keep a separate result.
 
 ### From Spyder
 
@@ -109,25 +109,43 @@ the current extension. A plain older listing export is optimized differently: it
 maximizes printed ratings at chemistry 3 and takes no bench, because it carries
 no club/league/nation data.
 
-### Adding cards to a club pool
+### Updating the club from List IDs
 
-To test a card you do not own yet, collect it with the *Custom IDs* panel, then
-merge it into a copy of the club export:
+The club panel's **List IDs** button reads only the club listing pages. It does
+not download player data, so it is cheap and gives you:
 
-```powershell
-python simulate_add.py --club club.json --add futbin-custom-2026-12-03.json
-```
+- opaque club item ids (`c...`)
+- display names
+- overall, position, card design and portrait metadata
 
-This writes `club-plus-additions.json` (or `--output PATH`) as a normal collector
-export and does **not** run the optimizer. Optimize the merged pool once, with a
-separate output path so the original result is not overwritten:
+Use `diff_players.py` to compare that list with `club.json`:
 
 ```powershell
-python optimize_squad.py --players club-plus-additions.json --output club-plus-additions-best-squad.json
+python diff_players.py --club club.json --list futbin-club-ids-<time>.json
 ```
 
-Already-owned cards are skipped, the club export is never modified, and the
-default merged file is not overwritten - pass `--output` for a new path instead.
+This always writes:
+
+- `needed-club-ids.txt` - new club item ids for **Collect IDs**
+- `club-synced.json` - the current club with sold cards removed
+
+Matching uses name + version metadata; cards missing from the list are removed,
+and cards in the list that are not in `club.json` are new. Cards already owned are
+not downloaded again.
+
+Paste `needed-club-ids.txt` into the club panel's **Collect IDs** box, click
+**Collect IDs**, then **Save JSON**. That downloads only the new cards. Merge
+them into the synced club:
+
+```powershell
+python simulate_add.py --club club-synced.json --add futbin-club-<time>.json --output club-updated.json
+python optimize_squad.py --players club-updated.json --output club-updated-best-squad.json
+```
+
+If `needed-club-ids.txt` is empty, skip Collect IDs and use
+`club-synced.json` directly. A full **Collect all** is still available when you
+want every card in one pass, but List IDs avoids downloading cards you already
+own.
 
 ### Seasonal league requirements
 
@@ -263,6 +281,8 @@ Ways to spend fewer requests:
 * **Filter your club.** Collect only the OVR bands or card types you need, e.g.
   `?ovr=90plus&ovr=85to89` or `?type=gold&type=special`; the collector keeps the
   filters on every page, so it only spends requests on matching cards.
+* **List IDs first.** Use the club List IDs button and `diff_players.py` so
+  Collect IDs downloads only cards that are actually new.
 * Narrow the pool before collecting (`player_rating=88-99`, one league, one
   position) instead of pulling everything.
 * Collect once and keep the JSON; never re-collect what you already have.
@@ -371,7 +391,8 @@ edge-extension/
   background.js     toolbar click -> open the panel
 optimize_squad.py   CLI, hybrid optimizer, reporting
 custom_squad.py     chemistry-aware MILP optimizer for club/custom pools
-simulate_add.py     merge new cards into a club export (no optimizer run)
+simulate_add.py     merge collected new cards into the synced club
+diff_players.py     compare club List IDs with a club export -> new ids + synced club
 seasonal_requirement.py  seasonal league-count variant (standalone)
 futbin-formations.json   captured formation slot layouts
 ```

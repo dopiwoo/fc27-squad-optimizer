@@ -1,0 +1,251 @@
+"""Compare a lightweight club List IDs export with the current club export.
+
+Workflow
+--------
+1. On FUTBIN's My Club / Club Players page, click **List IDs**.
+2. Run ``diff_players.py`` to find cards that are new or missing.
+3. Paste ``needed-club-ids.txt`` into the club collector's **Collect IDs** box.
+4. Merge the downloaded cards with ``simulate_add.py``.
+
+Club List IDs contain opaque club item ids (``c91072998``) and card metadata, not
+real FUTBIN player ids. Matching therefore uses the display name plus
+overall/position/card_design/portrait_id, so different versions such as
+87 Thunderstruck Alaba and 82 Gold Alaba stay distinct.
+"""
+
+import argparse
+import json
+import os
+import re
+import unicodedata
+from pathlib import Path
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+CLUB_ID_PATTERN = re.compile(r"^c[1-9]\d*(?:_\d+)?$")
+
+
+def load_json(path):
+    with path.open(encoding="utf-8-sig") as source:
+        return json.load(source)
+
+
+def normalize_id(value):
+    return str(value).strip()
+
+
+def display_name(title):
+    return str(title).split(" - Prices", 1)[0].strip()
+
+
+def normalize_name(value):
+    text = unicodedata.normalize("NFKD", str(value))
+    text = text.encode("ascii", "ignore").decode("ascii").lower()
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", text).split())
+
+
+def name_matches(list_name, card_title):
+    left = normalize_name(list_name)
+    right = normalize_name(card_title)
+    if not left or not right:
+        return False
+    if left == right:
+        return True
+    left_tokens = left.split()
+    right_tokens = right.split()
+    meaningful = [token for token in left_tokens if len(token) > 1] or left_tokens
+    if len(meaningful) == 1:
+        return meaningful[0] in right_tokens
+    return all(token in right_tokens for token in meaningful)
+
+
+def version_matches(entry, card):
+    """Every version field present on the list row must match the club card."""
+    for key in ("overall", "position", "card_design", "portrait_id"):
+        left = entry.get(key)
+        if left is None:
+            continue
+        right = card.get(key)
+        if right is None:
+            return False
+        if str(left).strip().lower() != str(right).strip().lower():
+            return False
+    return True
+
+
+def canonical_source(source):
+    parts = urlsplit(str(source))
+    query = urlencode(sorted(parse_qsl(parts.query, keep_blank_values=True)))
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, query, ""))
+
+
+def read_club(path):
+    if not path.is_file():
+        raise ValueError(f"Club export not found: {path}")
+    data = load_json(path)
+    if not isinstance(data, dict) or data.get("complete") is not True:
+        raise ValueError(f"Club export is not a complete collector export: {path}")
+    players = data.get("players")
+    if not isinstance(players, list) or not players:
+        raise ValueError(f"Club export contains no players: {path}")
+    seen = set()
+    cards = []
+    for card in players:
+        if not isinstance(card, dict) or card.get("id") is None:
+            raise ValueError(f"Club export contains a card without an id: {path}")
+        card_id = normalize_id(card["id"])
+        if card_id in seen:
+            raise ValueError(f"Club export contains duplicate card id {card_id}: {path}")
+        seen.add(card_id)
+        cards.append(card)
+    return data, cards
+
+
+def read_list_entries(path):
+    if not path.is_file():
+        raise ValueError(f"Club List IDs export not found: {path}")
+    data = load_json(path)
+    if not isinstance(data, dict) or data.get("complete") is not True:
+        raise ValueError(f"Club List IDs export is not complete: {path}")
+    if data.get("kind") not in (None, "club-ids"):
+        raise ValueError(
+            f"{path} is not a club-page List IDs export; "
+            "use the club panel's List IDs button")
+    players = data.get("players")
+    if not isinstance(players, list) or not players:
+        raise ValueError(f"Club List IDs export contains no players: {path}")
+    entries = []
+    for entry in players:
+        if not isinstance(entry, dict) or entry.get("clubId") is None:
+            raise ValueError(
+                f"{path} is not a club-page List IDs export; "
+                "use the club panel's List IDs button")
+        club_id = str(entry["clubId"]).strip()
+        name = str(entry.get("name") or "").strip()
+        if not CLUB_ID_PATTERN.fullmatch(club_id):
+            raise ValueError(f"Invalid club item id: {club_id!r}")
+        if not name:
+            raise ValueError(f"Club list entry {club_id} has no display name")
+        if not any(entry.get(key) is not None for key in
+                   ("overall", "card_design", "portrait_id")):
+            raise ValueError(
+                f"Club list entry {club_id} ({name}) has no version metadata; "
+                "reload the extension and click List IDs again")
+        entries.append(entry)
+    total = data.get("total")
+    if total is not None and int(total) != len(entries):
+        raise ValueError(f"Club List IDs export is incomplete: {path}")
+    return data, entries
+
+
+def write_lines(path, lines):
+    path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+
+
+def write_synced(output, club, cards, kept_ids, removed, club_items):
+    kept = [card for card in cards if normalize_id(card["id"]) in kept_ids]
+    merged = dict(club)
+    merged["players"] = kept
+    merged["requested_ids"] = [normalize_id(card["id"]) for card in kept]
+    merged["pool_cards"] = len(kept)
+    merged["club_items"] = club_items
+    merged["removed_players"] = [
+        {"id": normalize_id(card["id"]), "title": card.get("title", "")}
+        for card in removed
+    ]
+    merged["complete"] = True
+    temp = output.with_suffix(output.suffix + ".tmp")
+    with temp.open("w", encoding="utf-8") as target:
+        json.dump(merged, target, ensure_ascii=False, separators=(",", ":"))
+        target.write("\n")
+    os.replace(temp, output)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--club", type=Path, required=True,
+                        help="current club export (e.g. club.json)")
+    parser.add_argument("--list", type=Path, required=True,
+                        help="club-page List IDs export (e.g. club-ids.json)")
+    args = parser.parse_args()
+
+    try:
+        club, club_cards = read_club(args.club)
+        listed, entries = read_list_entries(args.list)
+
+        list_source = listed.get("club_source")
+        club_source = club.get("club_source")
+        if list_source and club_source and canonical_source(list_source) != canonical_source(club_source):
+            raise ValueError(
+                "The club List IDs export was collected with different filters "
+                "than --club; use the same club filters for both")
+        if listed.get("club_filtered") is True and not list_source:
+            raise ValueError(
+                "The club List IDs export is filtered but has no source URL; "
+                "clear club filters and click List IDs again")
+    except (OSError, json.JSONDecodeError, ValueError) as error:
+        parser.exit(1, f"Error: {error}\n")
+
+    matched_cards = set()
+    new_entries, ambiguous = [], []
+    for entry in entries:
+        name = str(entry["name"]).strip()
+        matches = [card for card in club_cards
+                   if name_matches(name, display_name(card.get("title", ""))) and
+                   version_matches(entry, card)]
+        if matches:
+            matched_cards.update(normalize_id(card["id"]) for card in matches)
+            if len(matches) > 1:
+                ambiguous.append((name, matches))
+        else:
+            new_entries.append(entry)
+
+    removed = [card for card in club_cards
+               if normalize_id(card["id"]) not in matched_cards]
+    owned = len(entries) - len(new_entries)
+    club_ids = [str(entry["clubId"]) for entry in new_entries]
+    names = [str(entry["name"]) for entry in new_entries]
+    kept_ids = {normalize_id(card["id"]) for card in club_cards} - {
+        normalize_id(card["id"]) for card in removed
+    }
+
+    needed_path = Path("needed-club-ids.txt")
+    output = Path("club-synced.json")
+    if output.resolve() in {args.club.resolve(), args.list.resolve()}:
+        parser.exit(1, "Error: club-synced.json would overwrite an input file.\n")
+    write_lines(needed_path, club_ids)
+    write_synced(output, club, club_cards, kept_ids, removed, len(entries))
+
+    print(f"club cards: {len(club_cards)}")
+    print(f"club list players: {len(entries)}")
+    print(f"already owned: {owned}")
+    print(f"new club items: {len(new_entries)} -> {needed_path}")
+    if names:
+        print("new names (preview):")
+        for name in names[:10]:
+            print(f"  {name}")
+        if len(names) > 10:
+            print(f"  ... and {len(names) - 10} more")
+    print(f"club cards not in list: {len(removed)}")
+    if ambiguous:
+        print(f"ambiguous name+version matches: {len(ambiguous)} (treated as owned)")
+        for name, matches in ambiguous[:5]:
+            ids = ", ".join(normalize_id(card["id"]) for card in matches)
+            print(f"  {name}: {ids}")
+    print(f"removed: {len(removed)}")
+    for card in removed[:10]:
+        print(f"  - {normalize_id(card['id'])} {display_name(card.get('title', ''))}")
+    if len(removed) > 10:
+        print(f"  ... and {len(removed) - 10} more")
+    print(f"synced club: {output}")
+
+    if new_entries:
+        print(f"\nNext: paste the club ids from {needed_path} into the club collector's")
+        print("      Collect IDs box, collect the new cards, save them, then merge:")
+        print(f"      python simulate_add.py --club {output} --add futbin-club-<time>.json --output club-updated.json")
+    elif removed:
+        print(f"\n{output} is ready for simulate_add.py and optimize_squad.py.")
+
+
+if __name__ == "__main__":
+    main()

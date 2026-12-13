@@ -11,8 +11,9 @@ never modified. Then optimize the merged pool once:
 
     python optimize_squad.py --players club-plus-additions.json --output club-plus-additions-best-squad.json
 
-Pass --output to choose a different destination. Already-owned cards are skipped,
-so the merge is safe to repeat with the same add export.
+Pass --output to choose a different destination. An existing output file is
+overwritten. Already-owned cards are skipped, so the merge is safe to repeat
+with the same add export.
 """
 
 import argparse
@@ -102,8 +103,6 @@ def main():
     input_paths = {args.club.resolve()} | {path.resolve() for path in args.add}
     if output.resolve() in input_paths:
         parser.error(f"{output} is an input export; choose another --output path")
-    if args.output is None and output.exists():
-        parser.error(f"{output} already exists; pass --output <path> to choose another file")
 
     temp = output.with_suffix(output.suffix + ".tmp")
     with temp.open("w", encoding="utf-8") as target:

@@ -246,8 +246,6 @@ def main():
         output = args.output or Path(
             "custom-basic-best-squad.json" if custom and args.basic_only else
             "custom-best-squad.json" if custom else "best-squad.json")
-        if custom and args.output is None and output.exists():
-            raise ValueError(f"{output} already exists; choose an explicit --output path.")
         temp = output.with_suffix(output.suffix + ".tmp")
         with temp.open("w", encoding="utf-8") as target:
             json.dump(result, target, indent=2, ensure_ascii=False)

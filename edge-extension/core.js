@@ -91,7 +91,33 @@
       const match = /^\/27\/playerspotlight\/(c[1-9]\d*(?:_\d+)?)$/.exec(path || "");
       const name = links[0].textContent.trim();
       if (!match || !name) throw new Error("Invalid club player details link.");
-      return { clubId: match[1], name, spotlight: new URL(path, origin).href };
+      const rating = row.querySelector(".playercard-s-27-rating") ||
+        row.querySelector(".playercard-27-rating") ||
+        row.querySelector("td.table-rating .rating-square");
+      const overallText = rating ? rating.textContent.trim() : "";
+      const position = row.querySelector("td.table-pos .table-pos-main span") ||
+        row.querySelector(".playercard-27-position");
+      const background = row.querySelector("img.playercard-s-27-bg") ||
+        row.querySelector("img.playercard-27-bg");
+      const backgroundSource = background
+        ? `${background.getAttribute("srcset") || ""} ${background.getAttribute("src") || ""}`
+        : "";
+      const design = backgroundSource.match(/\/cards\/(?:tiny|hd|small)\/([^/?\s]+)\.png/);
+      const portraitImage = row.querySelector("img.playercard-s-base-img") ||
+        row.querySelector("img.playercard-27-base-img");
+      const portraitSource = portraitImage
+        ? `${portraitImage.getAttribute("srcset") || ""} ${portraitImage.getAttribute("src") || ""}`
+        : "";
+      const portrait = portraitSource.match(/\/img\/players\/(\d+)\.png/);
+      const revisionElement = row.querySelector(".table-player-revision");
+      return {
+        clubId: match[1], name, spotlight: new URL(path, origin).href,
+        overall: /^\d{1,2}$/.test(overallText) ? Number(overallText) : null,
+        position: position ? position.textContent.trim() : null,
+        card_design: design ? design[1] : null,
+        portrait_id: portrait ? portrait[1] : null,
+        revision: revisionElement ? revisionElement.textContent.trim() : null
+      };
     });
     const active = [...document.querySelectorAll(".pagination-button.active")];
     const paginationLinks = [...document.querySelectorAll(".pagination-button[href]")];

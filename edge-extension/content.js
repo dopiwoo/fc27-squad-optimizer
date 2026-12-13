@@ -39,6 +39,22 @@
     return element;
   }
 
+  function fileStamp() {
+    return new Date().toISOString().replace(/[:.]/g, "-");
+  }
+
+  function downloadJson(data, filename) {
+    const blob = new Blob([JSON.stringify(data)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  }
+
   function openPanel() {
     if (panel) {
       panel.hidden = !panel.hidden;
@@ -79,35 +95,40 @@
     return new DOMParser().parseFromString(await response.text(), "text/html");
   }
 
+  async function readListing() {
+    const selected = core.listingUrl(location.href, 1);
+    if (source !== null && source !== selected) {
+      throw new Error("FUTBIN filters changed; save your data and refresh before collecting a different pool");
+    }
+    source = selected;
+
+    // Phase 1: walk the filtered listing and queue every card URL.
+    const urls = [];
+    const seen = new Set();
+    let number = 1;
+    while (number !== null && !stopRequested) {
+      const url = core.listingUrl(source, number);
+      setStatus(`Reading listing page ${number}; ${urls.length} cards queued.`);
+      await pace();
+      const page = core.listing(await getDocument(url), url, number);
+      for (const playerUrl of page.urls) {
+        const id = core.playerId(playerUrl);
+        if (seen.has(id)) continue;
+        seen.add(id);
+        urls.push(playerUrl);
+      }
+      number = page.nextPage;
+    }
+    return urls;
+  }
+
   async function collect() {
     if (running) return;
     running = true;
     stopRequested = false;
     complete = false;
     try {
-      const selected = core.listingUrl(location.href, 1);
-      if (source !== null && source !== selected) {
-        throw new Error("FUTBIN filters changed; save your data and refresh before collecting a different pool");
-      }
-      source = selected;
-
-      // Phase 1: walk the filtered listing and queue every card URL.
-      const urls = [];
-      const seen = new Set();
-      let number = 1;
-      while (number !== null && !stopRequested) {
-        const url = core.listingUrl(source, number);
-        setStatus(`Reading listing page ${number}; ${urls.length} cards queued.`);
-        await pace();
-        const page = core.listing(await getDocument(url), url, number);
-        for (const playerUrl of page.urls) {
-          const id = core.playerId(playerUrl);
-          if (seen.has(id)) continue;
-          seen.add(id);
-          urls.push(playerUrl);
-        }
-        number = page.nextPage;
-      }
+      const urls = await readListing();
       if (stopRequested) {
         setStatus(`Stopped: ${players.size} cards saved in memory. Click Save JSON.`);
         return;
@@ -159,15 +180,7 @@
       missingRatings: missingCount(),
       players: [...players.values()]
     };
-    const blob = new Blob([JSON.stringify(result)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `futbin-ratings-${new Date().toISOString().replace(/[:.]/g, "-")}.json`;
-    document.body.append(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    downloadJson(result, `futbin-ratings-${fileStamp()}.json`);
     setStatus(`Saved ${players.size} cards; ${missingCount()} missing ratings. ` +
       `${complete ? "Listing complete." : "Collection incomplete."}`);
   }
