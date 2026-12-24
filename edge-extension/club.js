@@ -220,7 +220,7 @@
         players: entries
       }, `futbin-club-ids-${fileStamp()}.json`);
       status.textContent = `Saved ${entries.length} club IDs. ` +
-        "Compare with club.json using diff_players.py.";
+        "Move the file to data/ and compare with data/club.json using diff_players.py.";
     } catch (error) {
       status.textContent = `Stopped: ${error.message} ` +
         "Fix the issue and click List IDs to retry.";

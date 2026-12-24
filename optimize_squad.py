@@ -14,6 +14,7 @@ from scipy.optimize import linear_sum_assignment
 POSITIONS = {"GK", "LB", "CB", "RB", "LM", "CM", "CDM", "CAM", "RM", "LW", "RW", "ST"}
 IMPOSSIBLE = -1000000
 IDENTITY_FIELDS = ("nation", "league", "portrait_id", "card_design")
+DATA_DIR = Path("data")
 
 
 def has_card_identity(export):
@@ -243,9 +244,10 @@ def main():
                         f"(Found card fields: {', '.join(sorted(export['players'][0]))}.)"
                     ) from error
             result = optimize(export, load_json(args.formations))
-        output = args.output or Path(
+        output = args.output or DATA_DIR / (
             "custom-basic-best-squad.json" if custom and args.basic_only else
             "custom-best-squad.json" if custom else "best-squad.json")
+        output.parent.mkdir(parents=True, exist_ok=True)
         temp = output.with_suffix(output.suffix + ".tmp")
         with temp.open("w", encoding="utf-8") as target:
             json.dump(result, target, indent=2, ensure_ascii=False)

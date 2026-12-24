@@ -22,6 +22,9 @@ custom-best-squad.json
 custom-basic-best-squad.json
 *-best-squad.json
 
+# all collector exports, club sync files and optimizer outputs live here
+data/
+
 # scratch files worth keeping out of history
 *.tmp
 *.log

@@ -2,8 +2,8 @@
 
 Example
 -------
-    python seasonal_requirement.py --players club.json
-    python seasonal_requirement.py --players club.json --league "Premier League" --min-players 7
+    python seasonal_requirement.py --players data/club.json
+    python seasonal_requirement.py --players data/club.json --league "Premier League" --min-players 7
 
 The requirement counts the 11 starting players only; the manager and bench are
 not counted. The permanent optimizer (optimize_squad.py) is unchanged: this
@@ -249,7 +249,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--players", type=Path, required=True,
-                        help="collector export to optimize (e.g. club.json)")
+                        help="collector export to optimize (e.g. data/club.json)")
     parser.add_argument("--formations", type=Path, default=Path("futbin-formations.json"),
                         help="formation definitions (default: futbin-formations.json)")
     parser.add_argument("--league", default="Premier League",
@@ -341,6 +341,7 @@ def main():
     if args.output is not None:
         document = result_document(export, formations_data, pool, dropped, results,
                                    infeasible, league_id, league_name, args.min_players)
+        args.output.parent.mkdir(parents=True, exist_ok=True)
         temp = args.output.with_suffix(args.output.suffix + ".tmp")
         with temp.open("w", encoding="utf-8") as target:
             json.dump(document, target, indent=2, ensure_ascii=False)

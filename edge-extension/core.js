@@ -2,9 +2,10 @@
   "use strict";
 
   const origin = "https://www.futbin.com";
-  // Base cards are numeric ("824"); evolution versions append the evolution
-  // path id ("824_257"). Both appear in player URLs, club rows and Custom IDs.
-  const CARD_ID = /^[1-9]\d*(?:_\d+)?$/;
+  // Base cards are numeric ("824"); evolution versions use either the evolution
+  // path id ("824_257") or a c-prefixed card id ("c92563656"). These forms appear
+  // in player URLs, club rows and Custom IDs.
+  const CARD_ID = /^c?[1-9]\d*(?:_\d+)?$/;
   const CLUB_ITEM_ID = /^c[1-9]\d*(?:_\d+)?$/;
 
   function isCardId(value) {
@@ -172,8 +173,8 @@
 
   function playerId(url) {
     const parsed = new URL(url, origin);
-    const match = parsed.pathname.match(/^\/27\/player\/([1-9]\d*(?:_\d+)?)\/[^/]+\/?$/);
-    if (parsed.origin !== origin || !match) {
+    const match = parsed.pathname.match(/^\/27\/player\/([^/]+)\/[^/]+\/?$/);
+    if (parsed.origin !== origin || !match || !isCardId(match[1])) {
       throw new Error(`Unexpected player URL: ${url}`);
     }
     return match[1];

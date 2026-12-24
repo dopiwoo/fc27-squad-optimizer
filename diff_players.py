@@ -7,10 +7,18 @@ Workflow
 3. Paste ``needed-club-ids.txt`` into the club collector's **Collect IDs** box.
 4. Merge the downloaded cards with ``simulate_add.py``.
 
+Inputs and the synced club live in ``data/``; ``needed-club-ids.txt`` stays in
+the current directory.
+
 Club List IDs contain opaque club item ids (``c91072998``) and card metadata, not
 real FUTBIN player ids. Matching therefore uses the display name plus
 overall/position/card_design/portrait_id, so different versions such as
 87 Thunderstruck Alaba and 82 Gold Alaba stay distinct.
+
+List IDs may use the same club filters as the club export or a narrower OVR
+selection, such as club ``ovr=80to84&ovr=85to89&ovr=90plus`` with list
+``ovr=85to89&ovr=90plus``. The list is treated as the current club, so cards
+missing from it are removed even when they fall outside the list's OVR bands.
 """
 
 import argparse
@@ -19,9 +27,10 @@ import os
 import re
 import unicodedata
 from pathlib import Path
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, urlsplit
 
 CLUB_ID_PATTERN = re.compile(r"^c[1-9]\d*(?:_\d+)?$")
+DATA_DIR = Path("data")
 
 
 def load_json(path):
@@ -72,10 +81,77 @@ def version_matches(entry, card):
     return True
 
 
-def canonical_source(source):
+def source_filters(source):
+    """Return the source URL parts and its query filters, sorted per key."""
     parts = urlsplit(str(source))
-    query = urlencode(sorted(parse_qsl(parts.query, keep_blank_values=True)))
-    return urlunsplit((parts.scheme, parts.netloc, parts.path, query, ""))
+    filters = {}
+    for key, value in parse_qsl(parts.query, keep_blank_values=True):
+        filters.setdefault(key, []).append(value)
+    for values in filters.values():
+        values.sort()
+    return parts, filters
+
+
+def parse_ovr_ranges(values, label):
+    """Parse repeated FUTBIN ``ovr`` values into merged inclusive intervals."""
+    if not values:
+        return None
+    ranges = []
+    for value in values:
+        text = str(value).strip().lower()
+        match = re.fullmatch(r"(\d+)(?:plus|\+)", text)
+        if match:
+            start, end = int(match.group(1)), float("inf")
+        else:
+            match = re.fullmatch(r"(\d+)to(\d+)", text)
+            if not match:
+                raise ValueError(f"Unsupported OVR filter in {label}: {value!r}")
+            start, end = int(match.group(1)), int(match.group(2))
+            if start > end:
+                raise ValueError(f"Invalid OVR range in {label}: {value!r}")
+        ranges.append((start, end))
+    ranges.sort()
+    merged = []
+    for start, end in ranges:
+        if merged and start <= merged[-1][1] + 1:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def ovr_filter_is_subset(list_ranges, club_ranges):
+    """True when every overall the list includes is also included by --club."""
+    if list_ranges is None:
+        return club_ranges is None
+    if club_ranges is None:
+        return True
+    return all(
+        any(club_start <= list_start and list_end <= club_end
+            for club_start, club_end in club_ranges)
+        for list_start, list_end in list_ranges
+    )
+
+
+def validate_filter_scope(club_source, list_source):
+    """Validate that the List IDs filters are a subset of the club export filters."""
+    club_parts, club_filters = source_filters(club_source)
+    list_parts, list_filters = source_filters(list_source)
+    if ((club_parts.scheme, club_parts.netloc, club_parts.path) !=
+            (list_parts.scheme, list_parts.netloc, list_parts.path)):
+        raise ValueError("--club and the club List IDs export are not the same club page")
+    club_other = {key: values for key, values in club_filters.items() if key != "ovr"}
+    list_other = {key: values for key, values in list_filters.items() if key != "ovr"}
+    if club_other != list_other:
+        raise ValueError(
+            "The club List IDs export uses different non-OVR filters than --club; "
+            "use the same filters for both")
+    club_ovr = parse_ovr_ranges(club_filters.get("ovr"), "--club")
+    list_ovr = parse_ovr_ranges(list_filters.get("ovr"), "club List IDs export")
+    if not ovr_filter_is_subset(list_ovr, club_ovr):
+        raise ValueError(
+            "The club List IDs filter covers ratings that --club does not include; "
+            "use the same filters or a narrower OVR selection for List IDs")
 
 
 def read_club(path):
@@ -164,9 +240,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--club", type=Path, required=True,
-                        help="current club export (e.g. club.json)")
+                        help="current club export (e.g. data/club.json)")
     parser.add_argument("--list", type=Path, required=True,
-                        help="club-page List IDs export (e.g. club-ids.json)")
+                        help="club-page List IDs export (e.g. data/futbin-club-ids-<time>.json)")
     args = parser.parse_args()
 
     try:
@@ -175,14 +251,15 @@ def main():
 
         list_source = listed.get("club_source")
         club_source = club.get("club_source")
-        if list_source and club_source and canonical_source(list_source) != canonical_source(club_source):
-            raise ValueError(
-                "The club List IDs export was collected with different filters "
-                "than --club; use the same club filters for both")
         if listed.get("club_filtered") is True and not list_source:
             raise ValueError(
                 "The club List IDs export is filtered but has no source URL; "
                 "clear club filters and click List IDs again")
+        if list_source and club_source:
+            validate_filter_scope(club_source, list_source)
+        elif list_source:
+            _, list_filters = source_filters(list_source)
+            parse_ovr_ranges(list_filters.get("ovr"), "club List IDs export")
     except (OSError, json.JSONDecodeError, ValueError) as error:
         parser.exit(1, f"Error: {error}\n")
 
@@ -210,9 +287,10 @@ def main():
     }
 
     needed_path = Path("needed-club-ids.txt")
-    output = Path("club-synced.json")
+    output = DATA_DIR / "club-synced.json"
     if output.resolve() in {args.club.resolve(), args.list.resolve()}:
-        parser.exit(1, "Error: club-synced.json would overwrite an input file.\n")
+        parser.exit(1, "Error: data/club-synced.json would overwrite an input file.\n")
+    output.parent.mkdir(parents=True, exist_ok=True)
     write_lines(needed_path, club_ids)
     write_synced(output, club, club_cards, kept_ids, removed, len(entries))
 
@@ -242,7 +320,7 @@ def main():
     if new_entries:
         print(f"\nNext: paste the club ids from {needed_path} into the club collector's")
         print("      Collect IDs box, collect the new cards, save them, then merge:")
-        print(f"      python simulate_add.py --club {output} --add futbin-club-<time>.json --output club-updated.json")
+        print(f"      python simulate_add.py --club {output} --add data/futbin-club-<time>.json --output data/club-updated.json")
     elif removed:
         print(f"\n{output} is ready for simulate_add.py and optimize_squad.py.")
 

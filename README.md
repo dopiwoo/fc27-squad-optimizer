@@ -5,7 +5,8 @@ optimizer pick the best formation, starting XI and bench.
 
 ```
 edge-extension/   browser collector -> saves futbin-*.json
-optimize_squad.py entry point       -> best-squad.json
+data/             collector exports, synced clubs and optimizer results
+optimize_squad.py entry point       -> data/best-squad.json
 custom_squad.py   chemistry-aware MILP optimizer (club / custom pools)
 futbin-formations.json   captured FC 27 formation slot layouts
 ```
@@ -24,11 +25,16 @@ click the toolbar icon on a supported FC 27 page to open the panel.
 | Specific cards | `futbin.com/27/players` | *Custom IDs* -> search or paste IDs -> *Collect* -> *Save JSON* |
 
 Evolution cards use FUTBIN ids like `824_257` (base player id plus the evolution
-path id). They are supported by the club, listing and *Custom IDs* collectors;
-paste the full id including the underscore.
+path id) or an opaque c-prefixed id like `c92563656`. Both forms are supported
+by the club, listing and *Custom IDs* collectors; paste the full id (including
+the underscore or leading `c`).
 
 Exports land in your Downloads folder, e.g.
 `futbin-club-2026-11-28T14-22-10-123Z.json`.
+
+Move downloaded exports into `data/` before running the Python scripts. All
+collector, club and optimizer JSON files live in `data/`; the formation file
+`futbin-formations.json` stays in the project root.
 
 The club collector keeps FUTBIN's own club filters on every page it reads. Both
 `futbin.com/27/my-club/club-players?ovr=90plus&ovr=85to89&ovr=80to84` and
@@ -61,12 +67,12 @@ Requires Python 3.10+ with `numpy` and `scipy` (the `tiger` env here has both).
 
 ```powershell
 # best formation + XI + 7-man bench (default: 6 outfield + 1 goalkeeper)
-python optimize_squad.py --players futbin-club-2026-11-28T14-22-10-123Z.json
+python optimize_squad.py --players data/futbin-club-2026-11-28T14-22-10-123Z.json
 ```
 
-Output goes to `custom-best-squad.json` (or `best-squad.json` for listing
-exports) unless you pass `--output`. An existing output file is overwritten;
-pass `--output <path>` to keep a separate result.
+Output goes to `data/custom-best-squad.json` (or `data/best-squad.json` for
+listing exports) unless you pass `--output`. An existing output file is
+overwritten; pass `--output <path>` to keep a separate result.
 
 ### From Spyder
 
@@ -75,13 +81,13 @@ Spyder's runner (there is no asyncio involved, so nothing else is needed):
 
 ```python
 runfile("optimize_squad.py",
-        args="--players C:/Users/hlx12/Downloads/futbin-club-2026-11-28T14-22-10-123Z.json")
+        args="--players data/futbin-club-2026-11-28T14-22-10-123Z.json")
 ```
 
 or from the IPython console:
 
 ```python
-%run optimize_squad.py --players club.json
+%run optimize_squad.py --players data/club.json
 ```
 
 `--players` is required; there is no sample export in the repo. `--formations`
@@ -118,32 +124,39 @@ not download player data, so it is cheap and gives you:
 - display names
 - overall, position, card design and portrait metadata
 
-Use `diff_players.py` to compare that list with `club.json`:
+Use `diff_players.py` to compare that list with `data/club.json`:
 
 ```powershell
-python diff_players.py --club club.json --list futbin-club-ids-<time>.json
+python diff_players.py --club data/club.json --list data/futbin-club-ids-<time>.json
 ```
 
 This always writes:
 
 - `needed-club-ids.txt` - new club item ids for **Collect IDs**
-- `club-synced.json` - the current club with sold cards removed
+- `data/club-synced.json` - the current club with sold cards removed
 
 Matching uses name + version metadata; cards missing from the list are removed,
-and cards in the list that are not in `club.json` are new. Cards already owned are
+and cards in the list that are not in `data/club.json` are new. Cards already owned are
 not downloaded again.
+
+The List IDs filter may match the club export or be a narrower OVR selection.
+For example, a club export collected with
+`?ovr=80to84&ovr=85to89&ovr=90plus` can be compared with List IDs collected with
+`?ovr=85to89&ovr=90plus`. The list is treated as the current club, so cards
+missing from it are removed even if they fall outside the list's OVR bands.
+Other filter parameters must be the same.
 
 Paste `needed-club-ids.txt` into the club panel's **Collect IDs** box, click
 **Collect IDs**, then **Save JSON**. That downloads only the new cards. Merge
 them into the synced club:
 
 ```powershell
-python simulate_add.py --club club-synced.json --add futbin-club-<time>.json --output club-updated.json
-python optimize_squad.py --players club-updated.json --output club-updated-best-squad.json
+python simulate_add.py --club data/club-synced.json --add data/futbin-club-<time>.json --output data/club-updated.json
+python optimize_squad.py --players data/club-updated.json --output data/club-updated-best-squad.json
 ```
 
 If `needed-club-ids.txt` is empty, skip Collect IDs and use
-`club-synced.json` directly. A full **Collect all** is still available when you
+`data/club-synced.json` directly. A full **Collect all** is still available when you
 want every card in one pass, but List IDs avoids downloading cards you already
 own.
 
@@ -153,12 +166,12 @@ For a seasonal objective such as "at least 7 Premier League starters", use the
 standalone helper. It leaves `optimize_squad.py` unchanged:
 
 ```powershell
-python seasonal_requirement.py --players club.json --league "Premier League" --min-players 7
+python seasonal_requirement.py --players data/club.json --league "Premier League" --min-players 7
 ```
 
 `--league` accepts a league name or FUTBIN league ID. The count applies to the
 11 starting players only - the manager and bench do not count. Add
-`--output seasonal-best-squad.json` to save the full result. This script is
+`--output data/seasonal-best-squad.json` to save the full result. This script is
 separate from the normal optimizer, so a temporary seasonal rule never changes a
 regular run.
 
@@ -261,7 +274,7 @@ an escape hatch for any future filler design - `--drop-design TOKEN` discards
 cards whose design slug contains `TOKEN`, and can be repeated:
 
 ```powershell
-python optimize_squad.py --players pool.json --drop-design ultimate_scream
+python optimize_squad.py --players data/pool.json --drop-design ultimate_scream
 ```
 
 ## Request budget
@@ -381,6 +394,7 @@ Spyder's console is UTF-8 already, so this mostly affects the terminal.
 ## Layout
 
 ```
+data/               collector exports, synced clubs and optimizer results
 edge-extension/
   manifest.json     MV3 manifest, three page-specific collectors
   core.js           DOM/URL contract shared by all three (and mapPool)
@@ -394,5 +408,5 @@ custom_squad.py     chemistry-aware MILP optimizer for club/custom pools
 simulate_add.py     merge collected new cards into the synced club
 diff_players.py     compare club List IDs with a club export -> new ids + synced club
 seasonal_requirement.py  seasonal league-count variant (standalone)
-futbin-formations.json   captured formation slot layouts
+futbin-formations.json   captured formation slot layouts (stays in the project root)
 ```
