@@ -4,11 +4,11 @@ Workflow
 --------
 1. On FUTBIN's My Club / Club Players page, click **List IDs**.
 2. Run ``diff_players.py`` to find cards that are new or missing.
-3. Paste ``needed-club-ids.txt`` into the club collector's **Collect IDs** box.
+3. Paste ``data/needed-club-ids.txt`` into the club collector's **Collect IDs** box.
 4. Merge the downloaded cards with ``simulate_add.py``.
 
-Inputs and the synced club live in ``data/``; ``needed-club-ids.txt`` stays in
-the current directory.
+Inputs and outputs live in ``data/``. When there are no new or removed cards,
+``data/club-synced.json`` is not written.
 
 Club List IDs contain opaque club item ids (``c91072998``) and card metadata, not
 real FUTBIN player ids. Matching therefore uses the display name plus
@@ -286,13 +286,15 @@ def main():
         normalize_id(card["id"]) for card in removed
     }
 
-    needed_path = Path("needed-club-ids.txt")
+    needed_path = DATA_DIR / "needed-club-ids.txt"
     output = DATA_DIR / "club-synced.json"
-    if output.resolve() in {args.club.resolve(), args.list.resolve()}:
-        parser.exit(1, "Error: data/club-synced.json would overwrite an input file.\n")
-    output.parent.mkdir(parents=True, exist_ok=True)
+    needed_path.parent.mkdir(parents=True, exist_ok=True)
     write_lines(needed_path, club_ids)
-    write_synced(output, club, club_cards, kept_ids, removed, len(entries))
+    has_diff = bool(new_entries or removed)
+    if has_diff:
+        if output.resolve() in {args.club.resolve(), args.list.resolve()}:
+            parser.exit(1, "Error: data/club-synced.json would overwrite an input file.\n")
+        write_synced(output, club, club_cards, kept_ids, removed, len(entries))
 
     print(f"club cards: {len(club_cards)}")
     print(f"club list players: {len(entries)}")
@@ -315,7 +317,10 @@ def main():
         print(f"  - {normalize_id(card['id'])} {display_name(card.get('title', ''))}")
     if len(removed) > 10:
         print(f"  ... and {len(removed) - 10} more")
-    print(f"synced club: {output}")
+    if has_diff:
+        print(f"synced club: {output}")
+    else:
+        print(f"no changes: {output} not written")
 
     if new_entries:
         print(f"\nNext: paste the club ids from {needed_path} into the club collector's")

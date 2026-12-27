@@ -58,8 +58,7 @@
     input.placeholder = "Card IDs, separated by commas or spaces";
     input.style.cssText = "width:100%;height:100px;margin-top:8px;box-sizing:border-box;";
     status = document.createElement("p");
-    status.textContent = "Enter card IDs, then click Collect. " +
-      "Evolution IDs include '_' (e.g. 824_257) or start with 'c' (e.g. c92563656).";
+    status.textContent = "Enter card IDs, then click Collect.";
     const collectButton = document.createElement("button");
     collectButton.textContent = "Collect";
     collectButton.addEventListener("click", collect);
@@ -153,8 +152,7 @@
     const ids = text ? text.split(/[\s,]+/) : [];
     if (!ids.length || ids.some((id) => !core.isCardId(id)) ||
         new Set(ids).size !== ids.length) {
-      status.textContent = "Enter unique card IDs separated by commas or spaces " +
-        "(evolution IDs like 824_257 or c92563656 are supported).";
+      status.textContent = "Enter unique card IDs separated by commas or spaces.";
       return;
     }
     running = true;

@@ -62,7 +62,7 @@
     status.textContent = `Apply any club filters, then click Collect all (${PACING}) ` +
       `or List IDs for a cheap diff.`;
     idInput = document.createElement("textarea");
-    idInput.placeholder = "Club IDs to collect (c...) from needed-club-ids.txt";
+    idInput.placeholder = "Club IDs to collect (c...) from data/needed-club-ids.txt";
     idInput.style.cssText = "width:100%;height:54px;margin-top:8px;box-sizing:border-box;";
     panel.append(title, status, idInput, button("Collect all", collect),
       button("List IDs", listIds),

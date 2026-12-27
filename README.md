@@ -29,12 +29,10 @@ path id) or an opaque c-prefixed id like `c92563656`. Both forms are supported
 by the club, listing and *Custom IDs* collectors; paste the full id (including
 the underscore or leading `c`).
 
-Exports land in your Downloads folder, e.g.
-`futbin-club-2026-11-28T14-22-10-123Z.json`.
-
-Move downloaded exports into `data/` before running the Python scripts. All
-collector, club and optimizer JSON files live in `data/`; the formation file
-`futbin-formations.json` stays in the project root.
+Collector exports are saved as `futbin-*.json`. Move them into `data/` before
+running the Python scripts. All collector, club and optimizer JSON files live
+in `data/`; the formation file `futbin-formations.json` stays in the project
+root.
 
 The club collector keeps FUTBIN's own club filters on every page it reads. Both
 `futbin.com/27/my-club/club-players?ovr=90plus&ovr=85to89&ovr=80to84` and
@@ -63,7 +61,7 @@ that are not marked complete.
 
 ## 2. Optimize (Python)
 
-Requires Python 3.10+ with `numpy` and `scipy` (the `tiger` env here has both).
+Requires Python 3.10+ with `numpy` and `scipy`.
 
 ```powershell
 # best formation + XI + 7-man bench (default: 6 outfield + 1 goalkeeper)
@@ -73,22 +71,6 @@ python optimize_squad.py --players data/futbin-club-2026-11-28T14-22-10-123Z.jso
 Output goes to `data/custom-best-squad.json` (or `data/best-squad.json` for
 listing exports) unless you pass `--output`. An existing output file is
 overwritten; pass `--output <path>` to keep a separate result.
-
-### From Spyder
-
-`optimize_squad.py` is a plain argparse script, so pass arguments through
-Spyder's runner (there is no asyncio involved, so nothing else is needed):
-
-```python
-runfile("optimize_squad.py",
-        args="--players data/futbin-club-2026-11-28T14-22-10-123Z.json")
-```
-
-or from the IPython console:
-
-```python
-%run optimize_squad.py --players data/club.json
-```
 
 `--players` is required; there is no sample export in the repo. `--formations`
 defaults to `futbin-formations.json`.
@@ -130,10 +112,11 @@ Use `diff_players.py` to compare that list with `data/club.json`:
 python diff_players.py --club data/club.json --list data/futbin-club-ids-<time>.json
 ```
 
-This always writes:
+It writes:
 
-- `needed-club-ids.txt` - new club item ids for **Collect IDs**
-- `data/club-synced.json` - the current club with sold cards removed
+- `data/needed-club-ids.txt` - new club item ids for **Collect IDs**
+- `data/club-synced.json` - the current club with sold cards removed; only
+  written when at least one card was added or removed
 
 Matching uses name + version metadata; cards missing from the list are removed,
 and cards in the list that are not in `data/club.json` are new. Cards already owned are
@@ -146,7 +129,7 @@ For example, a club export collected with
 missing from it are removed even if they fall outside the list's OVR bands.
 Other filter parameters must be the same.
 
-Paste `needed-club-ids.txt` into the club panel's **Collect IDs** box, click
+Paste `data/needed-club-ids.txt` into the club panel's **Collect IDs** box, click
 **Collect IDs**, then **Save JSON**. That downloads only the new cards. Merge
 them into the synced club:
 
@@ -155,10 +138,11 @@ python simulate_add.py --club data/club-synced.json --add data/futbin-club-<time
 python optimize_squad.py --players data/club-updated.json --output data/club-updated-best-squad.json
 ```
 
-If `needed-club-ids.txt` is empty, skip Collect IDs and use
-`data/club-synced.json` directly. A full **Collect all** is still available when you
-want every card in one pass, but List IDs avoids downloading cards you already
-own.
+If `data/needed-club-ids.txt` is empty, skip Collect IDs. Use
+`data/club-synced.json` when it was written (cards were removed); if there was
+no real diff, no synced file is generated and you can keep using
+`data/club.json`. A full **Collect all** is still available when you want every
+card in one pass, but List IDs avoids downloading cards you already own.
 
 ### Seasonal league requirements
 
@@ -366,16 +350,9 @@ proves optimality for each one. Measured:
 To search a smaller space, collect a smaller pool - the optimizer no longer has
 a way to skip formations.
 
-**Accented player names crash the console** - on a Chinese-locale Windows
-console the original print path raises
-`'gbk' codec can't encode character ... illegal multibyte sequence` as soon as a
-name like *Szczęsny* appears, and can truncate the run. Fix it for the session:
-
-```powershell
-$env:PYTHONIOENCODING = "utf-8"; chcp 65001 > $null
-```
-
-Spyder's console is UTF-8 already, so this mostly affects the terminal.
+**Accented player names on legacy consoles** - consoles whose default encoding
+cannot represent accented characters may fail when printing player names. Use a
+UTF-8-capable terminal.
 
 ## Notes on the model
 
