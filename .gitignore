@@ -9,6 +9,7 @@ futbin-ratings-*.json
 futbin-club-*.json
 futbin-club-ids-*.json
 futbin-custom-*.json
+futbin-sbc-*.json
 addon.json
 club.json
 club-ids.json

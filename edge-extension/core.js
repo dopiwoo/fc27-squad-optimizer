@@ -67,6 +67,92 @@
     return [...new URL(url).searchParams.keys()].some((key) => key !== "page");
   }
 
+  function sbcUrl(base, page) {
+    const url = new URL(base);
+    const pages = url.searchParams.getAll("page");
+    if (url.origin !== origin || url.pathname !== "/27/squad-building-challenges/Players" ||
+        url.username || url.password || !Number.isSafeInteger(page) || page < 1 ||
+        pages.length > 1 || (pages.length === 1 && !/^[1-9]\d*$/.test(pages[0]))) {
+      throw new Error("Expected an FC 27 FUTBIN SBC players page and a valid page number.");
+    }
+    url.hash = "";
+    url.searchParams.delete("page");
+    if (page > 1) url.searchParams.set("page", String(page));
+    const entries = [...url.searchParams].sort(([aKey, aValue], [bKey, bValue]) => {
+      if (aKey !== bKey) return aKey < bKey ? -1 : 1;
+      return aValue < bValue ? -1 : aValue > bValue ? 1 : 0;
+    });
+    url.search = "";
+    for (const [key, value] of entries) url.searchParams.append(key, value);
+    return url.href;
+  }
+
+  function sbcListing(document, base, currentPage) {
+    const cards = [...document.querySelectorAll(".sbc-card-wrapper")];
+    if (!cards.length) throw new Error(`No SBC players found on page ${currentPage}.`);
+    const items = new Map();
+    for (const card of cards) {
+      const setElement = card.querySelector("[data-sbc-set-id]");
+      const sbcSetId = setElement ? setElement.getAttribute("data-sbc-set-id") : "";
+      if (!/^[1-9]\d*$/.test(sbcSetId || "")) throw new Error("Invalid SBC set id.");
+      const scoreIcon = card.querySelector('img[alt="Item Score"]');
+      const scoreText = scoreIcon && scoreIcon.parentElement
+        ? scoreIcon.parentElement.textContent.trim() : "";
+      const itemScore = sbcItemScore(scoreText);
+      for (const reward of card.querySelectorAll(".sbc-rewards-area [data-player-hover-location]")) {
+        const path = reward.getAttribute("data-player-hover-location");
+        const match = /^\/27\/playerhover\/([^/]+)$/.exec(path || "");
+        if (!match || !isCardId(match[1])) throw new Error("Invalid SBC player link.");
+        const item = { id: match[1], sbc_set_id: sbcSetId, sbc_item_score: itemScore };
+        const previous = items.get(item.id);
+        if (!previous || itemScore < previous.sbc_item_score) items.set(item.id, item);
+      }
+    }
+    if (!items.size) throw new Error(`No SBC players found on page ${currentPage}.`);
+    const active = [...document.querySelectorAll(".pagination-button.active")];
+    const paginationLinks = [...document.querySelectorAll("a.pagination-button[href]")];
+    const singlePageWithoutControls = currentPage === 1 && active.length === 0 &&
+      paginationLinks.length === 0;
+    if (!singlePageWithoutControls &&
+        (active.length !== 1 || active[0].textContent.trim() !== String(currentPage))) {
+      throw new Error(`SBC pagination did not load page ${currentPage}.`);
+    }
+    const pages = [];
+    for (const link of paginationLinks) {
+      const url = new URL(link.getAttribute("href"), base);
+      if (url.origin !== origin || url.pathname !== "/27/squad-building-challenges/Players" ||
+          url.username || url.password) {
+        throw new Error("Unexpected SBC pagination link.");
+      }
+      const values = url.searchParams.getAll("page");
+      const page = values.length ? values[0] : "1";
+      if (values.length > 1 || !/^[1-9]\d*$/.test(page) ||
+          !Number.isSafeInteger(Number(page))) {
+        throw new Error("Invalid SBC pagination link.");
+      }
+      if (sbcUrl(url.href, 1) !== sbcUrl(base, 1)) {
+        throw new Error(`Unexpected SBC pagination link: ${url.href}`);
+      }
+      pages.push(Number(page));
+    }
+    const nextPage = pages.includes(currentPage + 1) ? currentPage + 1 : null;
+    if (nextPage === null && pages.some((page) => page > currentPage)) {
+      throw new Error(`Cannot determine the next SBC page after ${currentPage}.`);
+    }
+    return { items: [...items.values()], nextPage };
+  }
+
+  function sbcItemScore(text) {
+    const match = /^(\d+(?:\.\d+)?)\s*([kKmM]?)$/.exec(String(text).trim().replace(/,/g, ""));
+    if (!match) throw new Error(`Invalid SBC item score: ${text}`);
+    const multiplier = match[2] ? (match[2].toLowerCase() === "k" ? 1000 : 1000000) : 1;
+    const value = Math.round(Number(match[1]) * multiplier);
+    if (!Number.isSafeInteger(value) || value <= 0) {
+      throw new Error(`Invalid SBC item score: ${text}`);
+    }
+    return value;
+  }
+
   function clubListing(document, base, currentPage, options = {}) {
     const filtered = options.filtered === true;
     // The heading count is a useful check for the whole club, but on a filtered
@@ -355,8 +441,8 @@
   }
 
   const api = { listingUrl, matchesListingPage, clubUrl, clubFiltered, clubListing,
-    clubPlayerLink, playerId, isCardId, searchResults, appendCardId, player,
-    customPlayer, listing, createPacer, mapPool };
+    sbcUrl, sbcListing, clubPlayerLink, playerId, isCardId, searchResults,
+    appendCardId, player, customPlayer, listing, createPacer, mapPool };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.futbinCollectorCore = api;
 })(globalThis);

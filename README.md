@@ -8,6 +8,7 @@ edge-extension/   browser collector -> saves futbin-*.json
 data/             collector exports, synced clubs and optimizer results
 optimize_squad.py entry point       -> data/best-squad.json
 custom_squad.py   chemistry-aware MILP optimizer (club / custom pools)
+sbc_pick.py       choose the best SBC rewards to add -> data/sbc-picks.json
 futbin-formations.json   captured FC 27 formation slot layouts
 ```
 
@@ -23,6 +24,7 @@ click the toolbar icon on a supported FC 27 page to open the panel.
 | Your personal club | `futbin.com/27/my-club/club-players` (any club filters, or none) | *List IDs* -> `diff_players.py` -> *Collect IDs*, or *Collect all* -> *Save JSON* |
 | A league / pool | `futbin.com/27/players` **with at least one filter** | *Collect all* -> *Save JSON* |
 | Specific cards | `futbin.com/27/players` | *Custom IDs* -> search or paste IDs -> *Collect* -> *Save JSON* |
+| SBC reward players | `futbin.com/27/squad-building-challenges/Players` | *Collect SBC players* -> *Save JSON* |
 
 Evolution cards use FUTBIN ids like `824_257` (base player id plus the evolution
 path id) or an opaque c-prefixed id like `c92563656`. Both forms are supported
@@ -33,6 +35,10 @@ Collector exports are saved as `futbin-*.json`. Move them into `data/` before
 running the Python scripts. All collector, club and optimizer JSON files live
 in `data/`; the formation file `futbin-formations.json` stays in the project
 root.
+
+The SBC collector reads every page of the SBC Players listing and saves the
+full card data for its reward players using the same custom-card export format.
+Each player also includes `sbc_set_id` and the SBC's required `sbc_item_score`.
 
 The club collector keeps FUTBIN's own club filters on every page it reads. Both
 `futbin.com/27/my-club/club-players?ovr=90plus&ovr=85to89&ovr=80to84` and
@@ -53,8 +59,8 @@ is roughly 0.9 requests/s with no bursts). A club item costs two requests
 > lasts several minutes. If that happens, stop, wait 5-15 minutes, and continue -
 > **do not reload the tab**, the collected cards live in it; click *Collect all*
 > again. The shipped pacing is deliberately conservative; if you need to go
-> gentler, raise `WAIT_MS` at the top of `content.js`, `club.js` and `custom.js`
-> and keep `WORKERS` at 1.
+> gentler, raise `WAIT_MS` at the top of `content.js`, `club.js`, `custom.js` and
+> `sbc.js` and keep `WORKERS` at 1.
 
 Collection must reach *Complete* before you save: the optimizer rejects exports
 that are not marked complete.
@@ -158,6 +164,47 @@ python seasonal_requirement.py --players data/club.json --league "Premier League
 `--output data/seasonal-best-squad.json` to save the full result. This script is
 separate from the normal optimizer, so a temporary seasonal rule never changes a
 regular run.
+
+### Picking SBC rewards
+
+Use `sbc_pick.py` to decide which reward players from `data/sbc.json` are worth
+adding to the current club:
+
+```powershell
+python sbc_pick.py --club data/club.json --sbc data/sbc.json --max-picks 3
+```
+
+`--club` is the baseline pool and must not already contain the unowned SBC
+rewards. A merged file such as `data/1.json` is the full club + SBC pool, so do
+not pass it as `--club`; use the original club export. SBC cards whose IDs are
+already in the club are treated as owned and skipped.
+
+For every N from 1 through `--max-picks`, the script reports two lineups:
+
+* **best pick (rating)** - the highest formation rating using exactly N new SBC
+  players in the starting XI.
+* **best value** - the largest formation-rating gain per 100k of SBC cost, using
+  exactly N new SBC players. Cost defaults to the SBC's required
+  `sbc_item_score`; use `--cost-field` to compare a different numeric field.
+  Item Score is the SBC requirement shown on the FUTBIN listing, not the
+  reward card's market price.
+
+Every formation is evaluated for every N and for every value iteration, with
+the SBC count enforced in the lineup MILP. The baseline is the best squad from
+the club alone. When even the best N-SBC selection does not exceed that
+formation rating, the result keeps the original rating and marks the selection
+`worthless`; the best-effort SBC lineup is still recorded under `raw_total` and
+`picks` so you can see what was tried.
+
+Because each N-pick set must start all N SBC cards, best value for N=2 can
+choose a different pair than N=1, and its value is the pair's total gain divided
+by the pair's total cost. It is a best-value ranking, not a per-card ranking:
+adding a card can raise total rating while lowering the gain per 100k, so it is
+possible for the best-value N=3 set to have a lower total than the best-value
+N=2 set. This is different from `worthless`: the original baseline XI is shown
+only when even the best N-SBC lineup cannot beat the club's original formation
+rating. Full lineups, picks, costs and per-N results are written to
+`data/sbc-picks.json` (override with `--output`).
 
 ### Output
 
@@ -288,10 +335,10 @@ Ways to spend fewer requests:
 ### Pacing
 
 The collectors use **one request in flight, on a single shared clock, with a
-1.0 s nominal gap** (`WORKERS = 1`, `WAIT_MS = 1000` at the top of `content.js`,
-`club.js` and `custom.js`). The gap is randomised to 0.85x-1.45x, so request
-starts are 0.85-1.45 s apart and the average is about **0.9 requests/s with no
-bursts**.
+1.0 s nominal gap** (`WORKERS = 1`, `WAIT_MS = 1000` at the top of
+`content.js`, `club.js`, `custom.js` and `sbc.js`). The gap is randomised to
+0.85x-1.45x, so request starts are 0.85-1.45 s apart and the average is about
+**0.9 requests/s with no bursts**.
 
 Every request in a tab goes through the same pacer (`core.createPacer`): listing
 pages, and *both* requests of a club item (the spotlight fragment and the player
@@ -373,15 +420,17 @@ UTF-8-capable terminal.
 ```
 data/               collector exports, synced clubs and optimizer results
 edge-extension/
-  manifest.json     MV3 manifest, three page-specific collectors
-  core.js           DOM/URL contract shared by all three (and mapPool)
+  manifest.json     MV3 manifest, four page-specific collectors
+  core.js           DOM/URL contract shared by all four (and mapPool)
   content.js        filtered player listing -> futbin-ratings-*.json
   club.js           My Club listing -> futbin-club-*.json
   custom.js         explicit card IDs -> futbin-custom-*.json
+  sbc.js            SBC Players listing -> futbin-sbc-*.json
   formations.js     squad builder -> futbin-formations.json
   background.js     toolbar click -> open the panel
 optimize_squad.py   CLI, hybrid optimizer, reporting
 custom_squad.py     chemistry-aware MILP optimizer for club/custom pools
+sbc_pick.py         compare SBC reward picks and value against the current club
 simulate_add.py     merge collected new cards into the synced club
 diff_players.py     compare club List IDs with a club export -> new ids + synced club
 seasonal_requirement.py  seasonal league-count variant (standalone)

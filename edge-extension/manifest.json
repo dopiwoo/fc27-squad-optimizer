@@ -16,6 +16,10 @@
       "js": ["core.js", "content.js", "custom.js"]
     },
     {
+      "matches": ["https://www.futbin.com/27/squad-building-challenges/Players*"],
+      "js": ["core.js", "sbc.js"]
+    },
+    {
       "matches": ["https://www.futbin.com/27/my-club/club-players*"],
       "js": ["core.js", "club.js"]
     },
