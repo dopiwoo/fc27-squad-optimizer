@@ -190,21 +190,28 @@ For every N from 1 through `--max-picks`, the script reports two lineups:
   reward card's market price.
 
 Every formation is evaluated for every N and for every value iteration, with
-the SBC count enforced in the lineup MILP. The baseline is the best squad from
-the club alone. When even the best N-SBC selection does not exceed that
-formation rating, the result keeps the original rating and marks the selection
-`worthless`; the best-effort SBC lineup is still recorded under `raw_total` and
-`picks` so you can see what was tried.
+the SBC count enforced in the lineup MILP: each candidate lineup must start
+exactly N new SBC players. The baseline is the best squad from the club alone.
 
-Because each N-pick set must start all N SBC cards, best value for N=2 can
-choose a different pair than N=1, and its value is the pair's total gain divided
-by the pair's total cost. It is a best-value ranking, not a per-card ranking:
-adding a card can raise total rating while lowering the gain per 100k, so it is
-possible for the best-value N=3 set to have a lower total than the best-value
-N=2 set. This is different from `worthless`: the original baseline XI is shown
-only when even the best N-SBC lineup cannot beat the club's original formation
-rating. Full lineups, picks, costs and per-N results are written to
-`data/sbc-picks.json` (override with `--output`).
+Both rankings are monotonic in N. An N-SBC lineup is accepted only if it
+strictly improves the formation rating of the previous accepted result for that
+same ranking; otherwise that previous squad is kept and the extra pick slots
+are unused. For best value, the gain-per-100k optimization is restricted to
+exact-N lineups that clear that rating floor. A larger N therefore never
+recommends a weaker squad than the previous N for the same ranking.
+
+For example, an exact N=3 trio may be cheaper per rating point but produce a
+lower formation rating than the N=2 best-value pair. The optimizer rejects that
+downgrade and instead picks the highest-value N=3 trio that does improve the
+rating, or keeps the N=2 squad if no improving N=3 trio exists.
+
+Each result records `fallback` (also `worthless`) when the exact-N attempt was
+rejected, `previous_total` for the rating floor, and `unused_pick_slots` for
+unused SBC places. `picks`, `players`, `cost` and `value_per_100k` describe the
+squad actually recommended; `raw_total`, `raw_formation`, `raw_picks` and
+`raw_cost` describe the rejected exact-N attempt where one is available. Full
+lineups, picks, costs and per-N results are written to `data/sbc-picks.json`
+(override with `--output`).
 
 ### Output
 

@@ -8,8 +8,10 @@ club are treated as owned and skipped. For each count N the script reports:
   (cost defaults to the SBC's required ``sbc_item_score``).
 
 Every formation is evaluated for every pick count and every value iteration.
-If the best N-SBC lineup is no better than the original club, the original
-rating is kept and the pick is marked worthless.
+Each N-SBC lineup must use exactly N SBC starters and strictly improve the
+formation rating of the previous accepted result for the same ranking. If it
+does not, that previous result is kept and the extra pick slots are unused.
+This prevents N=3 from recommending a squad weaker than N=2.
 """
 
 import argparse
@@ -66,7 +68,8 @@ def merge_export(base, extra_cards):
 
 
 def solve_formation(name, slots, pool, candidate_indices, min_picks=None,
-                    max_picks=None, cost_units=None, penalty=0.0):
+                    max_picks=None, cost_units=None, penalty=0.0,
+                    min_total_tenths=None):
     if len(slots) != 11 or slots.count("GK") != 1 or not set(slots) <= POSITIONS:
         raise ValueError(f"Invalid formation slots: {name}")
     candidate_set = set(candidate_indices)
@@ -88,6 +91,12 @@ def solve_formation(name, slots, pool, candidate_indices, min_picks=None,
         by_card_level.setdefault((i, level), []).append(var)
     for position, number in Counter(slots).items():
         model.constraint(by_position.get(position, {}), number, number)
+
+    if min_total_tenths is not None:
+        model.constraint(
+            {var: pool[i]["scores"][position, level]["score"]
+             for (i, position, level), var in choices.items()},
+            lower=min_total_tenths)
 
     if min_picks is not None or max_picks is not None:
         picked = {}
@@ -234,11 +243,12 @@ def solve_formation(name, slots, pool, candidate_indices, min_picks=None,
 
 
 def solve_all(formations, pool, candidate_indices, min_picks, max_picks,
-              cost_units, penalty):
+              cost_units, penalty, min_total_tenths=None):
     def solve_one(name):
         return solve_formation(name, formations[name], pool, candidate_indices,
                                min_picks=min_picks, max_picks=max_picks,
-                               cost_units=cost_units, penalty=penalty)
+                               cost_units=cost_units, penalty=penalty,
+                               min_total_tenths=min_total_tenths)
 
     with ThreadPoolExecutor(max_workers=WORKERS) as executor:
         return [result for result in executor.map(solve_one, formations)
@@ -278,6 +288,40 @@ def reserve_for(result, pool, candidate_ids, selected_ids):
                if str(card["id"]) not in candidate_ids or
                str(card["id"]) in selected_ids]
     return select_reserves(allowed, result["players"])
+
+
+def result_payload(n, baseline_tenths, previous_total_tenths, result, raw_result,
+                   fallback, pool, candidate_ids, candidate_info, candidate_cost):
+    used_ids = result["selected_candidates"]
+    raw_ids = raw_result["selected_candidates"] if raw_result is not None else []
+    picks = [pick_payload(candidate_info[card_id], candidate_cost[card_id])
+             for card_id in used_ids]
+    raw_picks = [pick_payload(candidate_info[card_id], candidate_cost[card_id])
+                 for card_id in raw_ids]
+    cost = sum(candidate_cost[card_id] for card_id in used_ids)
+    gain = (result["total_tenths"] - baseline_tenths) / 10.0
+    return {
+        "requested_picks": n,
+        "original_rating": baseline_tenths / 10.0,
+        "previous_total": previous_total_tenths / 10.0,
+        "raw_total": (raw_result["total_tenths"] / 10.0
+                      if raw_result is not None else None),
+        "raw_formation": raw_result["formation"] if raw_result is not None else None,
+        "raw_picks": raw_picks,
+        "raw_cost": sum(candidate_cost[card_id] for card_id in raw_ids),
+        "total": result["total_tenths"] / 10.0,
+        "gain": gain,
+        "worthless": fallback,
+        "fallback": fallback,
+        "formation": result["formation"],
+        "manager": result["manager"],
+        "picks": picks,
+        "cost": cost,
+        "value_per_100k": 0.0 if cost == 0 else gain / (cost / COST_SCALE),
+        "unused_pick_slots": n - len(used_ids),
+        "players": result["players"],
+        "reserves": reserve_for(result, pool, candidate_ids, set(used_ids)),
+    }
 
 
 def main():
@@ -369,88 +413,65 @@ def main():
     print(f"Baseline: {baseline_total:.1f} ({baseline['formation']})",
           file=sys.stderr, flush=True)
 
+    baseline_tenths = baseline["total_tenths"]
+    previous_rating = baseline
+    previous_value = baseline
+
     for n in range(1, args.max_picks + 1):
         print(f"Solving N={n}...", file=sys.stderr, flush=True)
+
+        rating_floor = previous_rating["total_tenths"]
         rating_results = solve_all(formations_data["formations"], pool, candidate_indices,
                                    min_picks=n, max_picks=n,
                                    cost_units=cost_units, penalty=0.0)
         rating_result = best_rating_lineup(rating_results)
-        if rating_result is None:
-            raise ValueError(f"no lineup can start {n} SBC player(s) for N={n}")
-        rating_worthless = rating_result["total_tenths"] <= baseline["total_tenths"]
-        rating_players = (baseline if rating_worthless else rating_result)
-        rating_picks = rating_result["selected_candidates"]
-        rating_gain = (0.0 if rating_worthless else
-                       (rating_result["total_tenths"] - baseline["total_tenths"]) / 10.0)
-        rating_cost = sum(candidate_cost[card_id] for card_id in rating_picks)
-        rating_payload = {
-            "requested_picks": n,
-            "original_rating": baseline_total,
-            "raw_total": rating_result["total_tenths"] / 10.0,
-            "total": baseline_total if rating_worthless else rating_result["total_tenths"] / 10.0,
-            "gain": rating_gain,
-            "worthless": rating_worthless,
-            "formation": rating_players["formation"],
-            "manager": rating_players["manager"],
-            "picks": [pick_payload(candidate_info[card_id], candidate_cost[card_id])
-                      for card_id in rating_picks],
-            "cost": rating_cost,
-            "value_per_100k": (0.0 if rating_worthless or rating_cost == 0 else
-                               rating_gain / (rating_cost / COST_SCALE)),
-            "players": rating_players["players"],
-            "reserves": reserve_for(rating_players, pool, candidate_ids,
-                                    set(rating_picks) if not rating_worthless else set()),
-        }
+        if rating_result is not None and rating_result["total_tenths"] > rating_floor:
+            rating_returned = rating_result
+            rating_fallback = False
+            previous_rating = rating_result
+        else:
+            rating_returned = previous_rating
+            rating_fallback = True
+        rating_payload = result_payload(
+            n, baseline_tenths, rating_floor, rating_returned, rating_result,
+            rating_fallback, pool, candidate_ids, candidate_info, candidate_cost)
 
-        value_result = rating_result
-        value_worthless = rating_worthless
-        value_ratio = None
-        if not rating_worthless:
-            value_ratio = ((rating_result["total_tenths"] - baseline["total_tenths"]) /
+        value_floor = previous_value["total_tenths"]
+        if rating_result is None or rating_result["total_tenths"] <= value_floor:
+            value_returned = previous_value
+            value_raw = None
+            value_fallback = True
+        else:
+            value_result = rating_result
+            value_ratio = ((rating_result["total_tenths"] - baseline_tenths) /
                            rating_result["cost_units"])
             best_result_ratio = value_ratio
             lam = value_ratio
+            required_tenths = value_floor + 1
             for _ in range(25):
                 value_results = solve_all(
                     formations_data["formations"], pool, candidate_indices,
-                    min_picks=n, max_picks=n,
-                    cost_units=cost_units, penalty=lam)
+                    min_picks=n, max_picks=n, cost_units=cost_units,
+                    penalty=lam, min_total_tenths=required_tenths)
                 candidate = best_modified_lineup(value_results)
                 if candidate is None or candidate["cost_units"] <= 0:
                     break
-                ratio = ((candidate["total_tenths"] - baseline["total_tenths"]) /
+                ratio = ((candidate["total_tenths"] - baseline_tenths) /
                          candidate["cost_units"])
                 if ratio > best_result_ratio + 1e-12:
                     best_result_ratio = ratio
                     value_result = candidate
-                    value_ratio = ratio
                 if ratio <= lam + 1e-9:
                     break
                 lam = ratio
-        value_worthless = value_result["total_tenths"] <= baseline["total_tenths"]
-        value_players = baseline if value_worthless else value_result
-        value_picks = value_result["selected_candidates"]
-        value_gain = (0.0 if value_worthless else
-                      (value_result["total_tenths"] - baseline["total_tenths"]) / 10.0)
-        value_cost = sum(candidate_cost[card_id] for card_id in value_picks)
-        value_payload = {
-            "requested_picks": n,
-            "original_rating": baseline_total,
-            "raw_total": value_result["total_tenths"] / 10.0,
-            "total": baseline_total if value_worthless else value_result["total_tenths"] / 10.0,
-            "gain": value_gain,
-            "worthless": value_worthless,
-            "formation": value_players["formation"],
-            "manager": value_players["manager"],
-            "picks": [pick_payload(candidate_info[card_id], candidate_cost[card_id])
-                      for card_id in value_picks],
-            "cost": value_cost,
-            "value_per_100k": (0.0 if value_worthless or value_cost == 0 else
-                               value_gain / (value_cost / COST_SCALE)),
-            "players": value_players["players"],
-            "reserves": reserve_for(value_players, pool, candidate_ids,
-                                    set(value_picks) if not value_worthless else set()),
-        }
+            value_returned = value_result
+            value_raw = value_result
+            value_fallback = False
+            previous_value = value_result
+        value_payload = result_payload(
+            n, baseline_tenths, value_floor, value_returned, value_raw,
+            value_fallback, pool, candidate_ids, candidate_info, candidate_cost)
+
         output["results"].append({
             "n": n,
             "best_rating": rating_payload,
@@ -460,9 +481,14 @@ def main():
         print(f"\nN={n}")
         for label, payload in (("best pick (rating)", rating_payload),
                                ("best value", value_payload)):
-            if payload["worthless"]:
-                print(f"  {label}: original {baseline_total:.1f} "
-                      f"(SBC selection worthless; raw {payload['raw_total']:.1f})")
+            if payload["fallback"]:
+                raw_note = (f"; best exact-{n} rating {payload['raw_total']:.1f}"
+                            if payload["raw_total"] is not None else "")
+                print(f"  {label}: no exact {n}-SBC lineup beats "
+                      f"{payload['previous_total']:.1f}; keeping "
+                      f"{payload['total']:.1f} {payload['formation']}{raw_note}")
+                if payload["unused_pick_slots"]:
+                    print(f"    {payload['unused_pick_slots']} SBC pick slot(s) unused")
             else:
                 print(f"  {label}: {payload['total']:.1f} "
                       f"(+{payload['gain']:.1f}) {payload['formation']} "
@@ -470,12 +496,20 @@ def main():
                       f"{payload['manager']['league']['name']} "
                       f"cost {payload['cost']:g} {args.cost_field} "
                       f"value {payload['value_per_100k']:.3f} pts/100k")
+                if label == "best value":
+                    print(f"    best value among exact-{n} lineups above "
+                          f"{payload['previous_total']:.1f}")
             for pick in payload["picks"]:
-                marker = ("worthless pick (not used)" if payload["worthless"] else "-")
-                separator = ":" if payload["worthless"] else ""
-                print(f"    {marker}{separator} {pick['name']} "
+                print(f"    - {pick['name']} "
                       f"({pick['position']} {pick['overall']}, "
                       f"{args.cost_field} {pick['cost']:g})")
+            if payload["fallback"]:
+                used_ids = {pick["id"] for pick in payload["picks"]}
+                for pick in payload["raw_picks"]:
+                    if pick["id"] not in used_ids:
+                        print(f"    rejected: {pick['name']} "
+                              f"({pick['position']} {pick['overall']}, "
+                              f"{args.cost_field} {pick['cost']:g})")
 
     try:
         args.output.parent.mkdir(parents=True, exist_ok=True)
